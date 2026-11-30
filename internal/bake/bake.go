@@ -230,6 +230,7 @@ func (b Baker) Bake(ctx context.Context) (Record, error) {
 		}
 		return failed, err
 	}
+	b.warm(ctx, r.Image)
 	r.At, r.Took, r.Log = started, time.Since(started), logPath
 	r.Superseded = prev.Superseded
 	if prev.Image != "" && prev.Image != r.Image {
@@ -257,30 +258,16 @@ func (b Baker) build(ctx context.Context, logPath string) (Record, error) {
 	if err != nil {
 		return Record{}, fmt.Errorf("the sandbox image %s is not on this host: %w", b.Base, err)
 	}
-	user, err := b.inspect(ctx, base, "{{.Config.User}}")
-	if err != nil {
-		return Record{}, err
-	}
-	user = strings.TrimSpace(user)
 	commit, err := b.git(ctx, b.Root, "rev-parse", "--verify", "refs/remotes/origin/"+b.Branch)
 	if err != nil {
 		return Record{}, fmt.Errorf("find origin/%s in %s: %w", b.Branch, b.Root, err)
 	}
-
 	work, err := os.MkdirTemp(b.Dir, "context-")
 	if err != nil {
 		return Record{}, err
 	}
 	defer os.RemoveAll(work)
-	src := filepath.Join(work, "src")
-	if err := b.source(ctx, src, commit); err != nil {
-		return Record{}, fmt.Errorf("prepare the source: %w", err)
-	}
-	if err := os.WriteFile(filepath.Join(work, "Containerfile"), []byte(b.containerfile(base, user, commit)), 0o644); err != nil {
-		return Record{}, err
-	}
 
-	b.logf("bake: building %s at %s (log %s)", b.Name, short(commit), logPath)
 	args := []string{"build", "--pull=never", "--tag", b.Name, "--file", filepath.Join(work, "Containerfile")}
 	maps, err := b.keepIDMaps(ctx)
 	if err != nil {
@@ -294,6 +281,24 @@ func (b Baker) build(ctx context.Context, logPath string) (Record, error) {
 		}
 		args = append(args, "--volume", m)
 	}
+
+	// Every bake starts from the sandbox image. Building on the previous
+	// bake would write only what changed, but podman copies a whole image
+	// the first time it is used under a run's user mapping, where the kernel
+	// cannot shift IDs on a mount, and a chain of bakes keeps every link's
+	// copy: gigabytes per bake. One bake and one copy is the cheaper trade.
+	user, err := b.inspect(ctx, base, "{{.Config.User}}")
+	if err != nil {
+		return Record{}, err
+	}
+	if err := b.source(ctx, filepath.Join(work, "src"), commit); err != nil {
+		return Record{}, fmt.Errorf("prepare the source: %w", err)
+	}
+	containerfile := b.containerfile(base, strings.TrimSpace(user), commit)
+	b.logf("bake: building %s at %s from %s (log %s)", b.Name, short(commit), b.Base, logPath)
+	if err := os.WriteFile(filepath.Join(work, "Containerfile"), []byte(containerfile), 0o644); err != nil {
+		return Record{}, err
+	}
 	args = append(args, work)
 	cmd := exec.CommandContext(ctx, b.podman(), args...)
 	cmd.Stdout, cmd.Stderr = logFile, logFile
@@ -305,6 +310,30 @@ func (b Baker) build(ctx context.Context, logPath string) (Record, error) {
 		return Record{}, err
 	}
 	return Record{Image: id, Base: base, Commit: commit}, nil
+}
+
+// warm makes podman prepare the new bake for a run.
+//
+// A run is started with --userns=keep-id. Where the kernel cannot shift IDs
+// on a mount, podman gives an image its first such container by copying the
+// whole image with its owners changed, and keeps the copy: for a few
+// gigabytes that is a minute and a half. Paying it here, in the background,
+// keeps it off the first run after every bake.
+func (b Baker) warm(ctx context.Context, image string) {
+	if os.Getuid() == 0 {
+		return
+	}
+	began := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+	defer cancel()
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, b.podman(), "run", "--rm", "--userns=keep-id", "--entrypoint", "true", image)
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		b.logf("bake: could not prepare %s for runs (%v: %s); the first run will", short(image), err, strings.TrimSpace(stderr.String()))
+		return
+	}
+	b.logf("bake: prepared %s for runs in %s", short(image), time.Since(began).Truncate(time.Second))
 }
 
 // source makes the checkout that goes into the image: the integration branch
