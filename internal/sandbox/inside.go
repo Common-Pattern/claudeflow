@@ -44,6 +44,9 @@ func Inside(ctx context.Context, specPath string) (int, error) {
 		appendLog(spec.Log, "claudeflow sandbox: "+fmt.Sprintf(format, args...))
 	}
 
+	if spec.Bake != "" {
+		note("starting from %s", spec.Bake)
+	}
 	if spec.Stack {
 		cleanNestedEngine(ctx, note)
 	}

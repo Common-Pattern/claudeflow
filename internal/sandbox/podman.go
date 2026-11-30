@@ -48,6 +48,8 @@ type Podman struct {
 // Start describes one sandbox to start.
 type Start struct {
 	RunID string
+	// Image overrides Podman.Image for this sandbox: a baked image.
+	Image string
 	// Slot is the run's environment slot; zero for a run that holds none.
 	// A slot's nested image storage is kept between runs on that slot, so
 	// the stack's images are not pulled every time.
@@ -143,7 +145,11 @@ func (p Podman) RunArgs(s Start) []string {
 	for _, name := range p.passed(s) {
 		args = append(args, "--env", name)
 	}
-	return append(args, p.Image, p.Self, "sandbox-run", s.Spec)
+	image := p.Image
+	if s.Image != "" {
+		image = s.Image
+	}
+	return append(args, image, p.Self, "sandbox-run", s.Spec)
 }
 
 // passed lists the variables handed in by name: the configured ones that are

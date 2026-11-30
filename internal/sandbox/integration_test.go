@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Common-Pattern/claudeflow/internal/bake"
 )
 
 // These tests start real containers on the host's podman. They need the
@@ -218,5 +220,80 @@ func waitFor(t *testing.T, limit time.Duration, what string, done func() bool) {
 			t.Fatalf("timed out waiting for %s", what)
 		}
 		time.Sleep(time.Second)
+	}
+}
+
+// A sandbox started from a baked image fetches into the baked checkout rather
+// than cloning, keeps what the bake installed, and still ends up on what was
+// pushed after the bake.
+func TestIntegrationSandboxStartsFromABake(t *testing.T) {
+	image := integrationImage(t)
+	dir := t.TempDir()
+	self := BuildSelf(t, dir)
+	origin := OriginWithStack(t, dir)
+	root := filepath.Join(dir, "root")
+	run(t, dir, "git", "clone", "--quiet", origin, root)
+
+	stamp := fmt.Sprintf("%d", time.Now().UnixNano())
+	install := "test -f deps.txt || echo installed-at-bake > deps.txt"
+	b := bake.Baker{
+		Base: image, Name: "localhost/cftest-bake-" + stamp, Repo: "test/" + stamp,
+		Remote: origin, Root: root, Branch: "main", Workdir: "/home/podman/work/repo",
+		Install: install, Every: time.Hour, Dir: filepath.Join(dir, "bake"), Log: t.Logf,
+	}
+	baked, err := b.Bake(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := Podman{Image: image, Prefix: "cftest-" + stamp, Repo: "test/" + stamp, Self: self,
+		Mounts: []string{origin + ":" + origin + ":ro"}}
+	t.Cleanup(func() {
+		_ = exec.Command("podman", "rm", "--force", p.Name("build-1")).Run()
+		_ = exec.Command("podman", "volume", "rm", "--force", p.Prefix+"-slot1").Run()
+		_ = exec.Command("podman", "rmi", "--force", baked.Image).Run()
+	})
+
+	// main moves on after the bake.
+	seed := filepath.Join(dir, "after")
+	run(t, dir, "git", "clone", "--quiet", origin, seed)
+	if err := os.WriteFile(filepath.Join(seed, "after-bake.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(t, seed, "git", "add", ".")
+	run(t, seed, "git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "-m", "after the bake")
+	run(t, seed, "git", "push", "--quiet", "origin", "main")
+
+	agent := `set -e
+test "$(cat deps.txt)" = installed-at-bake && echo '{"type":"probe","deps":"from the bake"}'
+test -f after-bake.txt && echo '{"type":"probe","fetched":"ok"}'
+`
+	logPath := filepath.Join(dir, "logs", "build-1.log")
+	spec := Spec{
+		RunID: "build-1", Remote: origin, Workdir: "/home/podman/work/repo",
+		Branch: "claude/build-1", StartPoint: "main", Stack: true, Install: install,
+		ComposeFile: "compose.yaml", ReadyTimeout: 5 * time.Minute,
+		Command: "sh", Args: []string{"-c", agent}, Env: map[string]string{},
+		Timeout: 10 * time.Minute, Log: logPath, Bake: "the test's bake",
+	}
+	specPath := filepath.Join(dir, "sandbox", "build-1.json")
+	if err := spec.Write(specPath); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	name, err := p.Launch(ctx, Start{RunID: "build-1", Image: baked.Image, Slot: 1, Spec: specPath, Log: logPath})
+	if err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+	waitFor(t, 10*time.Minute, "the sandbox to finish", func() bool { return !mustRunning(t, p, name) })
+	raw, _ := os.ReadFile(logPath)
+	log := string(raw)
+	t.Logf("transcript:\n%s", log)
+	for _, want := range []string{"starting from the test's bake", "fetching into the baked checkout", `"deps":"from the bake"`, `"fetched":"ok"`} {
+		if !strings.Contains(log, want) {
+			t.Errorf("log lacks %q", want)
+		}
+	}
+	if strings.Contains(log, "cloning") {
+		t.Error("the sandbox cloned instead of using the baked checkout")
 	}
 }

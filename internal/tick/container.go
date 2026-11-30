@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Common-Pattern/claudeflow/internal/bake"
+	"github.com/Common-Pattern/claudeflow/internal/config"
 	"github.com/Common-Pattern/claudeflow/internal/git"
 	"github.com/Common-Pattern/claudeflow/internal/hostlogin"
 	"github.com/Common-Pattern/claudeflow/internal/sandbox"
@@ -27,6 +29,8 @@ import (
 type containerSandbox struct {
 	e Engine
 	p sandbox.Podman
+	// b is the project's baker, when runs start from a baked image.
+	b *bake.Baker
 }
 
 // NewContainerSandbox builds the container sandbox for e's configuration.
@@ -49,21 +53,48 @@ func NewContainerSandbox(e Engine) (Sandbox, error) {
 		Self:   self,
 		Mirror: gitDir(e.Cfg.Paths.Root),
 	}
-	return containerSandbox{e: e, p: p}, nil
+	cs := containerSandbox{e: e, p: p}
+	if c.Baking() {
+		b := NewBaker(e.Cfg, e.Store, e.Log)
+		cs.b = &b
+	}
+	return cs, nil
 }
 
-// workdir is where a run's checkout lives inside its container.
-func (s containerSandbox) workdir() string {
-	_, name, _ := strings.Cut(s.e.Cfg.Repo, "/")
+// sandboxWorkdir is where a run's checkout lives inside its sandbox, and
+// where a bake puts one.
+func sandboxWorkdir(repo string) string {
+	_, name, _ := strings.Cut(repo, "/")
 	return "/home/podman/work/" + name
 }
 
-func (s containerSandbox) remote() string {
-	if s.e.Cfg.Sandbox.Remote != "" {
-		return s.e.Cfg.Sandbox.Remote
+func (s containerSandbox) workdir() string { return sandboxWorkdir(s.e.Cfg.Repo) }
+
+// NewBaker builds the baker for cfg's project.
+func NewBaker(cfg config.Config, st *state.Store, log func(string, ...any)) bake.Baker {
+	watch := cfg.Sandbox.Bake.Watch
+	if len(watch) == 0 {
+		watch = append([]string{cfg.Compose.File}, config.DefaultBakeWatch...)
 	}
-	return "https://github.com/" + s.e.Cfg.Repo + ".git"
+	return bake.Baker{
+		Podman:  cfg.Sandbox.Bin,
+		Base:    cfg.Sandbox.Image,
+		Name:    "localhost/claudeflow-" + slug(cfg.Repo) + "-baked",
+		Repo:    cfg.Repo,
+		Remote:  cfg.Sandbox.RemoteURL(cfg.Repo),
+		Root:    cfg.Paths.Root,
+		Branch:  cfg.Branches.Integration,
+		Workdir: sandboxWorkdir(cfg.Repo),
+		Install: cfg.Hooks.Install,
+		Mounts:  cfg.Sandbox.Mounts,
+		Every:   cfg.Sandbox.Bake.Every,
+		Watch:   watch,
+		Dir:     filepath.Join(st.Dir(), "bake"),
+		Log:     log,
+	}
 }
+
+func (s containerSandbox) remote() string { return s.e.Cfg.Sandbox.RemoteURL(s.e.Cfg.Repo) }
 
 func (s containerSandbox) Launch(ctx context.Context, l Launch) (state.Run, error) {
 	e, r := s.e, l.Run
@@ -133,6 +164,18 @@ func (s containerSandbox) Launch(ctx context.Context, l Launch) (state.Run, erro
 		}
 	}
 
+	var image string
+	if s.b != nil {
+		var rec bake.Record
+		if image, rec = s.b.Image(ctx); rec.Image != "" {
+			spec.Bake = fmt.Sprintf("the bake of %s at %.12s, baked %s ago",
+				cfg.Branches.Integration, rec.Commit, e.now().Sub(rec.At).Truncate(time.Minute))
+		} else {
+			image = ""
+			e.logf("%s: no current bake; starting from %s", r.ID(), cfg.Sandbox.Image)
+		}
+	}
+
 	specPath := s.specPath(r.ID())
 	if err := spec.Write(specPath); err != nil {
 		return r, fmt.Errorf("write sandbox spec: %w", err)
@@ -147,6 +190,7 @@ func (s containerSandbox) Launch(ctx context.Context, l Launch) (state.Run, erro
 
 	start := sandbox.Start{
 		RunID:    r.ID(),
+		Image:    image,
 		Slot:     r.Slot,
 		Spec:     specPath,
 		Log:      r.Log,

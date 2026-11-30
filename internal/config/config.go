@@ -339,6 +339,50 @@ type Sandbox struct {
 	// Remote is what a run clones and pushes. Defaults to the repository on
 	// github.com over HTTPS.
 	Remote string `yaml:"remote"`
+	// Bake keeps an image of the project ready to start runs from.
+	Bake Bake `yaml:"bake"`
+}
+
+// Bake keeps a baked image: Image with the integration branch checked out
+// where a run works and the install hook already run, so that a run starts
+// with its dependencies in place.
+//
+// A run still fetches, checks out its branch and runs the install hook. On a
+// recent bake those find nothing to do; on a stale one they do the
+// difference. Baking changes how long a run takes to start, never what it
+// starts from.
+//
+// serve rebakes every Every, and sooner when the integration branch changes
+// a path in Watch. A run uses the baked image only while it was baked from
+// the current Image: a rebuilt sandbox image is used as it is until the next
+// bake catches up with it.
+type Bake struct {
+	// Every is the longest a bake is kept. Zero turns baking off.
+	Every time.Duration `yaml:"every"`
+	// Watch lists git pathspecs whose change on the integration branch
+	// triggers a rebake ahead of Every: the files an install reads. Empty
+	// means the Compose file and the lockfiles of common package managers.
+	Watch []string `yaml:"watch"`
+}
+
+// DefaultBakeWatch is what Bake.Watch means when it is empty, beside the
+// Compose file.
+var DefaultBakeWatch = []string{
+	":(glob)**/package.json", ":(glob)**/pnpm-lock.yaml", ":(glob)**/package-lock.json",
+	":(glob)**/yarn.lock", ":(glob)**/bun.lock", ":(glob)**/go.sum", ":(glob)**/Gemfile.lock",
+	":(glob)**/poetry.lock", ":(glob)**/uv.lock", ":(glob)**/requirements*.txt", ":(glob)**/Cargo.lock",
+	":(glob)**/.tool-versions", ":(glob)**/mise.toml",
+}
+
+// Baking reports whether runs are started from a baked image.
+func (s Sandbox) Baking() bool { return s.Containerised() && s.Bake.Every > 0 }
+
+// RemoteURL is what a sandboxed run clones and pushes for repo.
+func (s Sandbox) RemoteURL(repo string) string {
+	if s.Remote != "" {
+		return s.Remote
+	}
+	return "https://github.com/" + repo + ".git"
 }
 
 // Data is a directory of data every run is given, read-only, made by a
@@ -490,7 +534,7 @@ func Default() Config {
 		Slots:   Slots{Min: 1, Max: 4},
 		Compose: Compose{ProjectPrefix: "cf", ReadyTimeout: 5 * time.Minute},
 		Agent:   Agent{Command: "claude", Model: "opus"},
-		Sandbox: Sandbox{Kind: SandboxLocal, Bin: "podman"},
+		Sandbox: Sandbox{Kind: SandboxLocal, Bin: "podman", Bake: Bake{Every: 24 * time.Hour}},
 		Data:    Data{MaxAge: 24 * time.Hour},
 		Merge:   MergeAuto,
 	}
@@ -644,6 +688,9 @@ func (c Config) Validate() error {
 		}
 		if c.Sandbox.Bin != "podman" {
 			return fmt.Errorf("%w: sandbox.bin must be podman — a run's own stack needs rootless podman inside rootless podman", ErrInvalid)
+		}
+		if c.Sandbox.Bake.Every < 0 {
+			return fmt.Errorf("%w: sandbox.bake.every must not be negative; 0 turns baking off", ErrInvalid)
 		}
 		for _, m := range c.Sandbox.Mounts {
 			if parts := strings.Split(m, ":"); len(parts) < 2 || len(parts) > 3 || parts[0] == "" || !strings.HasPrefix(parts[1], "/") {

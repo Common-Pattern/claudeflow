@@ -431,6 +431,8 @@ sandbox:
   kind: local
   # image: localhost/claudeflow-sandbox
   # env: [CLAUDE_CODE_OAUTH_TOKEN]   # optional: runs share this host's Claude login without it
+  # bake:            # container runs start from a baked image; see "Starting runs from a baked image"
+  #   every: 24h     # the default; 0 turns baking off
 
 # Optional: a directory of data a project script prepares on the host, given
 # to every run read-only as CLAUDEFLOW_DATA. See "Giving every run prepared data".
@@ -666,6 +668,68 @@ command line or a file, and the CLI uses it in preference to the shared login.
 - Landing works from a checkout of its own under `paths.worktrees`, reset to
   the pushed branch each time; no agent runs in it.
 
+### Starting runs from a baked image
+
+Without help, every sandboxed run clones the repository and installs every
+dependency before its agent starts. So `serve` keeps a **baked image**:
+`sandbox.image` with the integration branch checked out where runs work, and
+the install hook already run in it.
+
+A run started from a bake still does every step. It fetches what was pushed
+since the bake, checks out its branch, and runs the install hook. Against a
+recent bake those find almost nothing to do, and against a stale one they do
+the difference. Baking changes how long a run takes to start, never what it
+starts from. The transcript says which bake a run started from and how long
+the fetch, the install hook and the stack took:
+
+```
+claudeflow sandbox: starting from the bake of main at 3f2c1a9e0b7d, baked 2h10m ago
+claudeflow sandbox: fetching into the baked checkout at /home/podman/work/app (c6c8e13, committed 2 hours ago)
+claudeflow sandbox: fetched in 412ms
+claudeflow sandbox: install hook took 1.8s
+claudeflow sandbox: stack ready in 7s
+```
+
+```yaml
+sandbox:
+  bake:
+    every: 24h        # the default; 0 turns baking off
+    watch:            # optional; rebake early when one of these changes
+      - pnpm-lock.yaml
+      - ":(glob)**/package.json"
+```
+
+**When it rebakes.** `serve` checks every five minutes. A bake is due:
+- when there is none;
+- when it is older than `bake.every`;
+- when `sandbox.image` has changed since it was baked;
+- when the integration branch has changed a path in `bake.watch` since the
+  baked commit.
+
+`bake.watch` takes git pathspecs. It defaults to the Compose file and the
+lockfiles of common package managers. A failed bake is retried after a quarter
+of `bake.every` or 30 minutes, whichever is sooner. Runs keep the previous bake
+meanwhile. `claudeflow bake` shows the current bake and whether one is due, and
+`claudeflow bake now` bakes in the foreground.
+
+**What goes into the image.** The source comes from the host checkout's
+`origin/<integration>`, with the run's remote as `origin` and no credential.
+Building an image needs no token, and no image holds one. The install hook runs
+as the image's user, with `CLAUDEFLOW_BAKE=1` set and the same `sandbox.mounts`
+a run gets. So a tool that keeps a store on a mount, such as pnpm, finds it at
+the same path when baking and when running. Variables in `sandbox.env` are
+*not* given to the bake. A hook that needs one, for example a private
+registry's token, has to cope without it at bake time.
+
+**When it is used.** A run uses the bake only if it was baked from the current
+`sandbox.image`. After you rebuild the sandbox image, runs start from it
+directly, and install their dependencies themselves, until the next bake. That
+happens within five minutes. A run keeps the image it started from even after a
+newer bake replaces it. A replaced image is removed once no container uses it.
+
+The nested image store is a per-slot volume, as without a bake, so the stack's
+images are not part of the bake.
+
 ## Commands
 
 **Early — this interface may change.**
@@ -683,6 +747,7 @@ command line or a file, and the CLI uses it in preference to the shared login.
 | `claudeflow land <pr>` | merge a green pull request and sync the checkout. Normally done for you |
 | `claudeflow housekeep` | reclaim worktrees whose branch is merged. `--dry-run` to look first |
 | `claudeflow data [prepare]` | show the generation of prepared data runs are given, or prepare a new one now |
+| `claudeflow bake [now]` | show the baked image sandboxed runs start from and whether a bake is due, or bake one now |
 | `claudeflow labels` | create or update the seven labels in the repository. Run once per repo |
 | `claudeflow version` | version, commit and build date |
 

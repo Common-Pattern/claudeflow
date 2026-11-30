@@ -68,6 +68,9 @@ type Spec struct {
 	Args    []string          `json:"args"`
 	Env     map[string]string `json:"env"`
 	Timeout time.Duration     `json:"timeout"`
+	// Bake describes the baked image the sandbox started from, for the
+	// transcript. Empty when it started from the sandbox image itself.
+	Bake string `json:"bake,omitempty"`
 	// Log is the run's transcript, mounted at the same path it has on the
 	// host, so everything that reads logs there reads this one unchanged.
 	Log string `json:"log"`
