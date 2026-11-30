@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -49,7 +50,6 @@ func Inside(ctx context.Context, specPath string) (int, error) {
 	serveAPI(ctx, note)
 	checks := &Healthchecks{Podman: podman, Every: time.Second}
 	go checks.Run(ctx)
-	note("cloning %s into %s", spec.Remote, spec.Workdir)
 	if err := checkout(ctx, spec, note); err != nil {
 		note("checkout failed: %v", err)
 		return 1, err
@@ -65,15 +65,17 @@ func Inside(ctx context.Context, specPath string) (int, error) {
 	if spec.Stack {
 		if spec.Install != "" {
 			note("running the install hook")
+			began := time.Now()
 			r := runner.Runner{Dir: spec.Workdir, Env: env, Timeout: spec.Timeout, LogPath: spec.Log}
 			res, err := r.Exec(ctx, spec.Install)
 			if err != nil {
 				return 1, fmt.Errorf("install hook: %w", err)
 			}
 			if res.ExitCode != 0 {
-				note("install hook exited %d", res.ExitCode)
+				note("install hook exited %d after %s", res.ExitCode, since(began))
 				return 1, fmt.Errorf("install hook: exit %d", res.ExitCode)
 			}
+			note("install hook took %s", since(began))
 		}
 		stack = compose.Compose{
 			// The nested engine is podman. `podman compose` hands off to
@@ -88,6 +90,7 @@ func Inside(ctx context.Context, specPath string) (int, error) {
 			Timeout:  spec.ReadyTimeout + time.Minute,
 		}
 		note("bringing the stack up")
+		began := time.Now()
 		if err := stack.Up(ctx); err != nil {
 			note("compose up failed: %v", err)
 			return 1, fmt.Errorf("compose up: %w", err)
@@ -96,6 +99,7 @@ func Inside(ctx context.Context, specPath string) (int, error) {
 			note("stack did not become ready: %v", err)
 			return 1, fmt.Errorf("stack did not become ready: %w", err)
 		}
+		note("stack ready in %s", since(began))
 		resolved := serviceAddresses(ctx, stack, spec.Expose, note)
 		for k, v := range resolved {
 			env[k] = v
@@ -128,16 +132,41 @@ func Inside(ctx context.Context, specPath string) (int, error) {
 	return res.ExitCode, nil
 }
 
-// checkout clones the remote and leaves the run's branch checked out: the
-// branch as pushed when it exists, or a new one cut from StartPoint.
+// checkout leaves the run's branch checked out in spec.Workdir: the branch as
+// pushed when it exists, or a new one cut from StartPoint.
+//
+// An image can carry a checkout already, baked with the project's
+// dependencies installed, so that a run starts from nearly everything it
+// needs. A baked checkout is fetched rather than cloned: what changed since
+// the bake comes down, and the files git ignores — installed dependencies,
+// build caches — stay. Without one, the remote is cloned.
+//
+// Either way the run ends up on the same commit. A stale bake costs time,
+// never correctness, and the transcript says how much each step took, so a
+// bake that has fallen behind shows up as runs that stopped being quick.
 func checkout(ctx context.Context, spec Spec, note func(string, ...any)) error {
-	args := []string{"-c", "credential.helper=" + credentialHelper, "clone", "--no-checkout", "--quiet"}
-	if spec.Mirror != "" {
-		args = append(args, "--reference-if-able", spec.Mirror)
-	}
-	args = append(args, spec.Remote, spec.Workdir)
-	if err := git(ctx, "", args...); err != nil {
-		return err
+	began := time.Now()
+	if baked(spec.Workdir) {
+		head, _ := gitOutput(ctx, spec.Workdir, "log", "-1", "--format=%h, committed %cr")
+		note("fetching into the baked checkout at %s (%s)", spec.Workdir, strings.TrimSpace(head))
+		if err := git(ctx, spec.Workdir, "remote", "set-url", "origin", spec.Remote); err != nil {
+			return err
+		}
+		if err := git(ctx, spec.Workdir, "-c", "credential.helper="+credentialHelper, "fetch", "--quiet", "--prune", "origin"); err != nil {
+			return err
+		}
+		note("fetched in %s", since(began))
+	} else {
+		note("cloning %s into %s", spec.Remote, spec.Workdir)
+		args := []string{"-c", "credential.helper=" + credentialHelper, "clone", "--no-checkout", "--quiet"}
+		if spec.Mirror != "" {
+			args = append(args, "--reference-if-able", spec.Mirror)
+		}
+		args = append(args, spec.Remote, spec.Workdir)
+		if err := git(ctx, "", args...); err != nil {
+			return err
+		}
+		note("cloned in %s", since(began))
 	}
 	for _, kv := range [][2]string{
 		{"credential.helper", credentialHelper},
@@ -161,6 +190,24 @@ func checkout(ctx context.Context, spec Spec, note func(string, ...any)) error {
 	}
 	note("cutting %s from %s", spec.Branch, start)
 	return git(ctx, spec.Workdir, "checkout", "--quiet", "--no-track", "-B", spec.Branch, start)
+}
+
+// baked reports whether dir already holds a checkout, put there when the
+// image was built.
+func baked(dir string) bool {
+	info, err := os.Stat(filepath.Join(dir, ".git"))
+	return err == nil && info.IsDir()
+}
+
+// since is how long ago began was, rounded for a log line: to the
+// millisecond below a second, since a step that is a no-op takes that long
+// and "0s" would hide whether it was one.
+func since(began time.Time) time.Duration {
+	d := time.Since(began)
+	if d < time.Second {
+		return d.Round(time.Millisecond)
+	}
+	return d.Round(100 * time.Millisecond)
 }
 
 // cleanNestedEngine removes whatever a previous run on this slot left in the
@@ -202,6 +249,13 @@ func serviceAddresses(ctx context.Context, stack compose.Compose, expose map[str
 		out["CLAUDEFLOW_URL_"+name] = "http://localhost:" + hostPort
 	}
 	return out
+}
+
+func gitOutput(ctx context.Context, dir string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	return string(out), err
 }
 
 func git(ctx context.Context, dir string, args ...string) error {
