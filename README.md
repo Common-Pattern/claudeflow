@@ -730,6 +730,21 @@ newer bake replaces it. A replaced image is removed once no container uses it.
 The nested image store is a per-slot volume, as without a bake, so the stack's
 images are not part of the bake.
 
+**What a bake costs.** Each bake is a full build from `sandbox.image`. The
+install hook lays down every dependency again, from the store when one is
+mounted, so nothing is downloaded twice. Then podman commits the result as one
+layer: about two and a half minutes and 2 GB for a large pnpm workspace. A
+bake then starts one container from the new image the way a run does, with
+`--userns=keep-id`. On a host where rootless podman cannot shift IDs on a mount
+(`podman info` shows `Supports shifting: false`), podman gives an image its
+first such container by copying the whole image with its owners changed, and
+keeps that copy. Doing it during the bake keeps the minute or so it takes off
+the first run.
+
+Plan on the baked image's own layer plus one full copy of the image, per
+project. Bakes do not build on one another: every link in such a chain would
+keep its own copy.
+
 ## Commands
 
 **Early — this interface may change.**
