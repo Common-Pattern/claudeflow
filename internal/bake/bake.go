@@ -282,6 +282,11 @@ func (b Baker) build(ctx context.Context, logPath string) (Record, error) {
 
 	b.logf("bake: building %s at %s (log %s)", b.Name, short(commit), logPath)
 	args := []string{"build", "--pull=never", "--tag", b.Name, "--file", filepath.Join(work, "Containerfile")}
+	maps, err := b.keepIDMaps(ctx)
+	if err != nil {
+		return Record{}, err
+	}
+	args = append(args, maps...)
 	for _, m := range b.Mounts {
 		m = expandHome(m)
 		if err := ensureSource(m); err != nil {
@@ -321,6 +326,69 @@ func (b Baker) source(ctx context.Context, dir, commit string) error {
 		}
 	}
 	return nil
+}
+
+// keepIDMaps are the build's user namespace mappings: the ones a run's
+// --userns=keep-id gives it, which podman build does not offer by name.
+//
+// A run's image user is the operator, so what it writes through a mount is
+// the operator's and a mount the operator owns is its own. The install hook
+// must see the same at bake time: a tool's lock directory on a mount is
+// refused unless the user owns it, and anything written into a shared store
+// must be the operator's, not a subordinate ID the host cannot use.
+//
+// The operator's ID maps to itself, and the IDs around it to the operator's
+// subordinate range, as keep-id lays them out. Rootful podman needs none.
+func (b Baker) keepIDMaps(ctx context.Context) ([]string, error) {
+	if os.Getuid() == 0 {
+		return nil, nil
+	}
+	out, err := b.run(ctx, "info", "--format", "{{json .Host.IDMappings}}")
+	if err != nil {
+		return nil, err
+	}
+	var m struct {
+		UIDMap []idMap `json:"uidmap"`
+		GIDMap []idMap `json:"gidmap"`
+	}
+	if err := json.Unmarshal([]byte(out), &m); err != nil {
+		return nil, fmt.Errorf("read podman's ID mappings: %w", err)
+	}
+	var args []string
+	for _, kind := range []struct {
+		flag string
+		id   int
+		maps []idMap
+	}{
+		{"--userns-uid-map", os.Getuid(), m.UIDMap},
+		{"--userns-gid-map", os.Getgid(), m.GIDMap},
+	} {
+		sub := subordinate(kind.maps)
+		if sub <= kind.id {
+			return nil, fmt.Errorf("the subordinate ID range (%d) is too small to map ID %d as a run does", sub, kind.id)
+		}
+		args = append(args,
+			fmt.Sprintf("%s=0:1:%d", kind.flag, kind.id),
+			fmt.Sprintf("%s=%d:0:1", kind.flag, kind.id),
+			fmt.Sprintf("%s=%d:%d:%d", kind.flag, kind.id+1, kind.id+1, sub-kind.id))
+	}
+	return args, nil
+}
+
+type idMap struct {
+	ContainerID int `json:"container_id"`
+	Size        int `json:"size"`
+}
+
+// subordinate is the size of the rootless namespace's subordinate range: the
+// mapping that starts at ID 1.
+func subordinate(maps []idMap) int {
+	for _, m := range maps {
+		if m.ContainerID == 1 {
+			return m.Size
+		}
+	}
+	return 0
 }
 
 // containerfile is the bake's build: the checkout, owned by the image's user,
