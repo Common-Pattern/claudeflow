@@ -184,6 +184,16 @@ func TestIntegrationBakeIsUsedUntilAWatchedFileChanges(t *testing.T) {
 		t.Error("a bake older than Every should be due")
 	}
 
+	// A bake made with another install hook is neither used nor kept.
+	changed := b
+	changed.Install = "mkdir -p node_modules && echo other > node_modules/marker"
+	if image, _ := changed.Image(ctx); image != base {
+		t.Errorf("with a changed install hook, Image = %s, want the base", image)
+	}
+	if due, why := changed.Due(ctx, time.Now()); !due || !strings.Contains(why, "install hook") {
+		t.Errorf("a changed install hook: due=%v (%s), want due", due, why)
+	}
+
 	// A second bake replaces the first, which no container uses, so it goes.
 	second, err := b.Bake(ctx)
 	if err != nil {

@@ -75,9 +75,12 @@ type Record struct {
 	// Base is the ID of the sandbox image it was baked from.
 	Base string `json:"base,omitempty"`
 	// Commit is the integration branch commit it was baked at.
-	Commit string        `json:"commit,omitempty"`
-	At     time.Time     `json:"at,omitzero"`
-	Took   time.Duration `json:"took,omitempty"`
+	Commit string `json:"commit,omitempty"`
+	// Install is the install hook it was baked with. A run uses its own hook
+	// on what this one installed, so a bake made with another is not used.
+	Install string        `json:"install,omitempty"`
+	At      time.Time     `json:"at,omitzero"`
+	Took    time.Duration `json:"took,omitempty"`
 	// Log is the last bake's build log, successful or not.
 	Log string `json:"log,omitempty"`
 	// FailedAt and Err describe the last attempt when it failed. A failed
@@ -147,7 +150,7 @@ func (b Baker) Image(ctx context.Context) (image string, baked Record) {
 		return b.Base, Record{}
 	}
 	base, err := b.imageID(ctx, b.Base)
-	if err != nil || base != r.Base {
+	if err != nil || base != r.Base || r.Install != b.Install {
 		return b.Base, Record{}
 	}
 	// The image itself, by ID: the name may move to a newer bake while the
@@ -177,6 +180,9 @@ func (b Baker) Due(ctx context.Context, now time.Time) (bool, string) {
 	}
 	if base != r.Base {
 		return true, b.Base + " has changed since the bake"
+	}
+	if r.Install != b.Install {
+		return true, "the install hook has changed since the bake"
 	}
 	if age := now.Sub(r.At); age >= b.Every {
 		return true, fmt.Sprintf("baked %s ago", age.Truncate(time.Minute))
@@ -286,7 +292,7 @@ func (b Baker) build(ctx context.Context, logPath string) (Record, error) {
 	if err != nil {
 		return Record{}, err
 	}
-	return Record{Image: id, Base: base, Commit: commit}, nil
+	return Record{Image: id, Base: base, Commit: commit, Install: b.Install}, nil
 }
 
 // source makes the checkout that goes into the image: the integration branch
