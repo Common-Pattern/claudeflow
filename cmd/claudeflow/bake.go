@@ -53,7 +53,8 @@ func bakeSummary(ctx context.Context, b bake.Baker, now time.Time) string {
 	line := fmt.Sprintf("bake:    %s at %.12s, baked %s ago in %s", b.Name, r.Commit,
 		now.Sub(r.At).Truncate(time.Minute), r.Took.Truncate(time.Second))
 	if image, _ := b.Image(ctx); image == b.Base {
-		line += "; not used, it predates the current " + b.Base
+		// Why is the due reason that follows: a changed base or install hook.
+		line += "; runs start from " + b.Base + " until the next bake"
 	}
 	if due, why := b.Due(ctx, now); due {
 		line += "; due: " + why
