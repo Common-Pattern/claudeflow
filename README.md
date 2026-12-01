@@ -98,6 +98,26 @@ tool silently does not hold, and lenient parsing means it is only ever
 discovered from behaviour, during a run. `doctor` reports the parser's own
 complaint, with the line number.
 
+### The configuration is read from the integration branch
+
+claudeflow finds `claudeflow.yaml` in the directory it runs in, but it uses the
+file as committed on `origin/<integration>`, not the copy in the checkout. The
+checkout's file only says where the repository is and which branch
+integrates. The checkout is wherever you last left it: a feature branch, an
+edit in progress. The integration branch is what every run and every bake
+starts from, so a configuration change reaches the supervisor the same way a
+code change reaches a run, by landing.
+
+`serve` fetches once a minute. When the committed configuration has changed
+and is valid, it logs that and exits, live runs are left running, and the
+service manager starts it again on the new one. The example unit restarts it
+always. A committed configuration that does not parse is reported once and
+not applied.
+
+When the file is not on the integration branch yet, the checkout's copy is
+used. When the committed copy is unusable, the checkout's is used, and `doctor`
+warns. `-c path` reads exactly that file. `doctor` names which copy it checked.
+
 ## Contributing
 
 The checks CI runs are gofmt, `go vet`, `golangci-lint`, `go test -race` and

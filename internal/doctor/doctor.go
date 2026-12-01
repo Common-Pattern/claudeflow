@@ -119,6 +119,9 @@ type Options struct {
 	// CfgPath is the file the configuration was read from, named in the
 	// report so it is clear which one was checked.
 	CfgPath string
+	// CfgNote says why the configuration in use is not the one CfgPath would
+	// normally name, when that is so.
+	CfgNote string
 	// Run executes commands. Nil means ExecRunner.
 	Run Runner
 	// Look reports a binary's path. Nil means exec.LookPath.
@@ -242,6 +245,9 @@ func checkConfig(o Options) Result {
 				fmt.Sprintf("%s — still to fill in: %s", path, strings.Join(unfilled, ", ")),
 				"edit " + path,
 			}
+		}
+		if o.CfgNote != "" {
+			return Result{"configuration", Warn, path + " — " + o.CfgNote, "fix the committed configuration and land it"}
 		}
 		return Result{"configuration", OK, path + " — parsed and valid", ""}
 	}

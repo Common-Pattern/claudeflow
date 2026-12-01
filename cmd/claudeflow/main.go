@@ -6,11 +6,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -124,9 +124,9 @@ func run() error {
 
 	// doctor runs before the config is required: "can this host run anything"
 	// is a useful question when the config is the thing that is wrong.
-	cfg, cfgFile, cfgErr := loadConfig(*cfgPath)
+	cfg, cfgSrc, cfgErr := loadConfig(*cfgPath)
 	if cmd == "doctor" {
-		return runDoctor(cfg, cfgFile, cfgErr)
+		return runDoctor(cfg, cfgSrc, cfgErr)
 	}
 	if cfgErr != nil {
 		return cfgErr
@@ -144,7 +144,7 @@ func run() error {
 
 	switch cmd {
 	case "serve":
-		return serve(ctx, cfg, st, rest)
+		return serve(ctx, cfg, cfgSrc, st, rest)
 	case "once":
 		return engine(cfg, st).Once(ctx)
 	case "status":
@@ -215,12 +215,12 @@ Then, in order:
 
 // runDoctor reports on the host and exits non-zero if anything would stop a
 // run, so it is usable as a precondition in a script.
-func runDoctor(cfg config.Config, cfgFile string, cfgErr error) error {
+func runDoctor(cfg config.Config, cfgSrc configSource, cfgErr error) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
 	report := doctor.Run(ctx, doctor.Options{
-		Cfg: cfg, HaveConfig: cfgErr == nil, CfgErr: cfgErr, CfgPath: cfgFile,
+		Cfg: cfg, HaveConfig: cfgErr == nil, CfgErr: cfgErr, CfgPath: cfgSrc.String(), CfgNote: cfgSrc.Note,
 		Version: version,
 		// Version lookups go through gh, which is already a dependency and
 		// already holds the credentials. An offline host gets "could not
@@ -232,27 +232,6 @@ func runDoctor(cfg config.Config, cfgFile string, cfgErr error) error {
 		return errors.New("doctor found problems that would stop a run")
 	}
 	return nil
-}
-
-// loadConfig returns the configuration and the path it came from.
-//
-// The path is part of the answer: `doctor` names the file it checked, so that
-// a config edited in one place and read from another — the usual shape of "but
-// I changed that" — is visible rather than inferred.
-func loadConfig(path string) (config.Config, string, error) {
-	if path != "" {
-		cfg, err := config.Load(path)
-		return cfg, path, err
-	}
-	for _, candidate := range []string{"claudeflow.yaml", "claudeflow.yml", ".claudeflow.yaml"} {
-		if _, err := os.Stat(candidate); err == nil {
-			cfg, err := config.Load(candidate)
-			return cfg, candidate, err
-		}
-	}
-	// Wraps fs.ErrNotExist so callers can tell "there is none" from "there is
-	// one and it is wrong" — a distinction doctor reports differently.
-	return config.Config{}, "", fmt.Errorf("no config file found; run claudeflow init, or pass -c: %w", fs.ErrNotExist)
 }
 
 func engine(cfg config.Config, st *state.Store) tick.Engine {
@@ -292,7 +271,11 @@ func logf(format string, args ...any) {
 	fmt.Printf("%s %s\n", time.Now().Format(time.RFC3339), fmt.Sprintf(format, args...))
 }
 
-func serve(ctx context.Context, cfg config.Config, st *state.Store, args []string) error {
+// errRestart ends serve so that the service manager starts it again, on a
+// configuration that has changed.
+var errRestart = errors.New("restarting to apply a changed configuration")
+
+func serve(ctx context.Context, cfg config.Config, src configSource, st *state.Store, args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	interval := fs.Duration("interval", 2*time.Minute, "longest wait between ticks")
 	watch := fs.Duration("watch", 15*time.Second, "how often to ask GitHub whether anything changed; 0 waits out the interval")
@@ -300,6 +283,10 @@ func serve(ctx context.Context, cfg config.Config, st *state.Store, args []strin
 		return err
 	}
 
+	if src.Note != "" {
+		logf("config: %s", src.Note)
+	}
+	logf("config: %s", src)
 	e := engine(cfg, st)
 	if cfg.Transcripts.Enabled() {
 		go serveTranscripts(ctx, cfg, st)
@@ -336,9 +323,32 @@ func serve(ctx context.Context, cfg config.Config, st *state.Store, args []strin
 
 	// Tick immediately rather than waiting out the first interval: a restart
 	// should re-adopt and reap straight away, not minutes later.
+	var checked time.Time
+	var refused []byte
 	for {
 		if err := e.Once(ctx); err != nil {
 			logf("tick failed: %v", err)
+		}
+		// A configuration landed on the integration branch is applied by
+		// starting again: everything serve runs was built from the old one.
+		// Runs are left running, as for any restart, and the service manager
+		// starts serve again.
+		if time.Since(checked) >= time.Minute {
+			checked = time.Now()
+			raw, parseErr, err := src.changed(ctx)
+			switch {
+			case err != nil:
+				logf("config: checking %s: %v", src, err)
+			case raw == nil:
+			case parseErr != nil:
+				if !bytes.Equal(raw, refused) {
+					refused = raw
+					logf("config: %s changed and is unusable; keeping the one running: %v", src, parseErr)
+				}
+			default:
+				logf("config: %s changed; restarting to apply it, live runs are left running", src)
+				return errRestart
+			}
 		}
 		early, err := waker.Wait(ctx)
 		if err != nil {
