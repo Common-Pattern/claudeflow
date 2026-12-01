@@ -208,4 +208,22 @@ func TestIntegrationBakeIsUsedUntilAWatchedFileChanges(t *testing.T) {
 	if len(second.Superseded) != 0 {
 		t.Errorf("superseded kept: %v", second.Superseded)
 	}
+
+	// A bake this record does not know, made through another state
+	// directory, goes at the next tidy; the current one stays.
+	other := b
+	other.Dir = t.TempDir()
+	other.Name = name + "-other"
+	orphan, err := other.Bake(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = exec.Command("podman", "rmi", "--force", orphan.Image).Run() })
+	b.Tidy(ctx)
+	if err := exec.Command("podman", "image", "exists", orphan.Image).Run(); err == nil {
+		t.Error("tidy left a bake of this repository that no record knows")
+	}
+	if err := exec.Command("podman", "image", "exists", second.Image).Run(); err != nil {
+		t.Error("tidy removed the current bake")
+	}
 }

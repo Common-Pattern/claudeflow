@@ -25,6 +25,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -358,20 +359,53 @@ func (b Baker) removeUnused(ctx context.Context, ids []string) []string {
 	return kept
 }
 
-// Tidy removes superseded bakes that runs have since let go of.
+// Tidy removes superseded bakes that runs have since let go of, and any
+// other bake of this project the record does not know: one whose record was
+// lost, or made with another state directory.
 func (b Baker) Tidy(ctx context.Context) {
 	r, err := b.Last()
-	if err != nil || len(r.Superseded) == 0 {
+	if err != nil {
 		return
 	}
-	kept := b.removeUnused(ctx, r.Superseded)
-	if len(kept) == len(r.Superseded) {
+	candidates := append([]string(nil), r.Superseded...)
+	for _, id := range b.ours(ctx) {
+		if id != r.Image && !slices.Contains(candidates, id) {
+			candidates = append(candidates, id)
+		}
+	}
+	if len(candidates) == 0 {
 		return
 	}
-	r.Superseded = kept
+	kept := b.removeUnused(ctx, candidates)
+	var superseded []string
+	for _, id := range r.Superseded {
+		if slices.Contains(kept, id) {
+			superseded = append(superseded, id)
+		}
+	}
+	if len(superseded) == len(r.Superseded) {
+		return
+	}
+	r.Superseded = superseded
 	if err := b.save(r); err != nil {
 		b.logf("bake: %v", err)
 	}
+}
+
+// ours lists the IDs of every image labelled as a bake of this repository.
+func (b Baker) ours(ctx context.Context) []string {
+	out, err := b.run(ctx, "images", "--all", "--no-trunc", "--quiet", "--filter", "label="+LabelRepo+"="+b.Repo)
+	if err != nil {
+		return nil
+	}
+	var ids []string
+	for _, id := range strings.Fields(out) {
+		id = strings.TrimPrefix(id, "sha256:")
+		if !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // pruneLogs keeps the ten newest build logs, and the current one.
