@@ -583,8 +583,8 @@ checkout left running, which claudeflow's own records cannot.
 
 With `sandbox.kind: container`, a run happens in a new container instead of a
 worktree on this host. The container clones the run's branch from GitHub, runs
-the install hook, brings the Compose file's stack up on a rootless podman
-*inside* the container, and starts the agent there. When the agent exits the
+the install hook, brings the Compose file's stack up on a podman *inside* the
+container, and starts the agent there. When the agent exits the
 container is deleted, along with the checkout, the stack and anything the agent
 did to either. The next run on that slot starts from nothing but what was
 pushed.
@@ -638,6 +638,17 @@ command line or a file, and the CLI uses it in preference to the shared login.
 
 **What changes for a run.**
 
+- A run is the container's root. In a rootless container that is you: files it
+  writes through a mount are yours, and a mount you own is its own. The
+  container is `--privileged`, which in a rootless container lifts its own
+  confinement and nothing of the host's: it is what lets the nested podman,
+  also running as that root, mount and network its containers. Claude Code is
+  run with `IS_SANDBOX=1`, without which it refuses to skip permission prompts
+  as root. Using podman's default mapping like this means an image is used as
+  it is stored. Mapping the image's own user to you instead (`--userns=keep-id`)
+  makes podman copy each new image whole, with its owners changed, before its
+  first container on a host whose kernel cannot shift IDs on a mount: 87
+  seconds and 4.8 GB for one project's image.
 - The nested podman is given what systemd gives the host's: an API socket,
   with `DOCKER_HOST` pointing at it, and a runner for healthchecks. So the
   stack, and anything the agent brings up itself, can use Docker Compose
@@ -648,14 +659,22 @@ command line or a file, and the CLI uses it in preference to the shared login.
   `nodejs` packages: some native builds segfault on Fedora's.
 - The image's podman must be 6.2.1 or later (or 5.8.11 on the 5.x line). Earlier
   6.x fails every exec into a container Docker Compose created, healthchecks
-  included, because the rootless session's `oom_score_adj` of 200 cannot be
+  included, because the sandbox's `oom_score_adj` of 200 cannot be
   lowered to the 0 Compose asks for. The reference image makes sure of it.
 - A `sandbox.mounts` source that does not exist yet is created as a directory,
   as Docker does. That is what lets a run share a tool's lock directory in
   `/run/user/<uid>`, which every boot empties. For pnpm, mount the host's store
   at the same path, and its lock directories from `/run/user/<uid>` at
-  `/tmp/pnpm-store-operation-locks-<uid>` and `/tmp/pnpm-dir-locks-<uid>`, so the
-  host's pnpm and a run's wait for each other.
+  `/tmp/pnpm-store-operation-locks-0` and `/tmp/pnpm-dir-locks-0`, so the
+  host's pnpm and a run's wait for each other. pnpm names them by user ID, and
+  a run is root:
+
+  ```yaml
+  mounts:
+    - ~/.local/share/pnpm/store:/home/you/.local/share/pnpm/store
+    - /run/user/1000/pnpm-store-operation-locks-1000:/tmp/pnpm-store-operation-locks-0
+    - /run/user/1000/pnpm-dir-locks-1000:/tmp/pnpm-dir-locks-0
+  ```
 - Each slot keeps its nested image storage in a volume, so a stack's images
   are pulled once per slot rather than once per run. Containers, volumes and
   networks in it are removed before every run.
@@ -730,20 +749,13 @@ newer bake replaces it. A replaced image is removed once no container uses it.
 The nested image store is a per-slot volume, as without a bake, so the stack's
 images are not part of the bake.
 
-**What a bake costs.** Each bake is a full build from `sandbox.image`. The
+**What a bake costs.** Each bake is a full build from `sandbox.image`: the
 install hook lays down every dependency again, from the store when one is
-mounted, so nothing is downloaded twice. Then podman commits the result as one
-layer: about two and a half minutes and 2 GB for a large pnpm workspace. A
-bake then starts one container from the new image the way a run does, with
-`--userns=keep-id`. On a host where rootless podman cannot shift IDs on a mount
-(`podman info` shows `Supports shifting: false`), podman gives an image its
-first such container by copying the whole image with its owners changed, and
-keeps that copy. Doing it during the bake keeps the minute or so it takes off
-the first run.
-
-Plan on the baked image's own layer plus one full copy of the image, per
-project. Bakes do not build on one another: every link in such a chain would
-keep its own copy.
+mounted, so nothing is downloaded twice, and podman commits the result as one
+layer. For a large pnpm workspace that is under a minute and about 2 GB, and
+the previous bake is removed once no run uses it. The bake runs as root, as a
+run does, so the image is used exactly as built: the first run on a new bake
+starts in seconds.
 
 ## Commands
 

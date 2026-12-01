@@ -1,8 +1,8 @@
 # The reference image for claudeflow's container sandbox.
 #
 # A run's sandbox is one container from this image: the project's checkout is
-# cloned inside it, its Compose stack runs inside it on a nested, rootless
-# podman, and the agent runs inside it. Nothing a run does reaches the host
+# cloned inside it, its Compose stack runs inside it on a nested podman, and
+# the agent runs inside it. Nothing a run does reaches the host
 # except through the few paths claudeflow mounts in (its log, its inbox, and
 # claudeflow's own binary).
 #
@@ -36,16 +36,17 @@ RUN dnf -y install --setopt=install_weak_deps=False git gh jq nodejs npm docker-
  && npm install -g @anthropic-ai/claude-code \
  && npm cache clean --force
 
-# A published port below 1024 is refused inside a nested, rootless network
-# namespace: nginx's port 80 fails with "permission denied". Lowering the
-# threshold for the inner containers is the documented way round it, and costs
-# nothing here because the whole namespace belongs to this one run.
+# A published port below 1024 is refused to a nested podman that runs rootless:
+# nginx's port 80 fails with "permission denied". claudeflow runs the nested
+# podman as root, which needs none of this, but an image used some other way
+# may not; lowering the threshold costs nothing, because the whole namespace
+# belongs to this one run.
 RUN mkdir -p /etc/containers/containers.conf.d \
  && printf '[containers]\ndefault_sysctls = ["net.ipv4.ip_unprivileged_port_start=0"]\n' \
       > /etc/containers/containers.conf.d/50-claudeflow.conf
 
-# claudeflow runs the container with --userns=keep-id, which makes the image's
-# podman user (uid 1000) the host user. Rootless podman inside needs the subuid
-# ranges the base image already gives that user.
+# claudeflow runs the container as its root (--user 0:0, --privileged), which
+# in a rootless container is the host user, and the nested podman as that
+# root. The image's own default user is left as the base image has it.
 USER podman
 WORKDIR /home/podman

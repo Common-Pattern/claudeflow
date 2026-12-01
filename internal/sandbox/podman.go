@@ -19,9 +19,9 @@ import (
 // clone to borrow objects from.
 const MirrorPath = "/claudeflow/mirror.git"
 
-// storagePath is where rootless podman keeps images and containers for the
-// image's podman user.
-const storagePath = "/home/podman/.local/share/containers"
+// storagePath is where the nested podman, running as the container's root,
+// keeps images and containers.
+const storagePath = "/var/lib/containers"
 
 // Podman starts and inspects sandbox containers on the host's rootless podman.
 type Podman struct {
@@ -94,11 +94,19 @@ const (
 
 // RunArgs is the podman command line that starts s, without the binary.
 //
-// The security options are what rootless podman inside a rootless container
-// needs, and they are relaxations of the container's own confinement, not of
-// the host's: keep-id maps the image's podman user to the operator, so files
-// the run writes through its mounts are the operator's, and everything else
-// the run touches is inside a user namespace the operator owns.
+// The run is the container's root, which in a rootless container is the
+// operator: files it writes through its mounts are the operator's, and a
+// mount the operator owns is its own. Everything else it touches is inside a
+// user namespace the operator owns, so root there is no more than the
+// operator anywhere else. The nested podman runs as that root.
+//
+// This is podman's default mapping, under which an image is used as it is
+// stored. Mapping the image's own user to the operator instead (keep-id)
+// makes podman copy each new image whole, with its owners changed, before it
+// can start it, where the kernel cannot shift IDs on a mount: a minute and a
+// half, and gigabytes, the first time an image is used.
+//
+// --privileged relaxes the container's own confinement, not the host's.
 func (p Podman) RunArgs(s Start) []string {
 	name := p.Name(s.RunID)
 	args := []string{
@@ -111,12 +119,16 @@ func (p Podman) RunArgs(s Start) []string {
 		// podman's default of 2048 is spent by a build tool that runs every
 		// package's tasks at once, and the run's nested stack shares it.
 		"--pids-limit=-1",
-		"--userns=keep-id",
-		"--device", "/dev/fuse",
-		"--device", "/dev/net/tun",
-		"--security-opt", "label=disable",
-		"--security-opt", "unmask=ALL",
-		"--security-opt", "seccomp=unconfined",
+		"--user", "0:0",
+		// The agent CLI refuses to skip its permission prompts as root unless
+		// it is told it is in a sandbox, which it is.
+		"--env", "IS_SANDBOX=1",
+		// Root running a container engine needs what --privileged grants:
+		// device nodes, an unmasked /proc, mounts of its own. In a rootless
+		// container that is the operator's own user namespace and nothing of
+		// the host's; narrower options leave the nested podman unable to
+		// mount a container's mqueue or set up a bridge network.
+		"--privileged",
 		"--volume", p.Self + ":" + p.Self + ":ro",
 		"--volume", s.Spec + ":" + s.Spec + ":ro",
 		"--volume", s.Log + ":" + s.Log,
@@ -137,7 +149,7 @@ func (p Podman) RunArgs(s Start) []string {
 		args = append(args, "--volume", s.Data+":"+s.Data+":ro")
 	}
 	if s.Slot != 0 {
-		args = append(args, "--volume", fmt.Sprintf("%s-slot%d:%s", p.Prefix, s.Slot, storagePath))
+		args = append(args, "--volume", p.StoreVolume(s.Slot)+":"+storagePath)
 	}
 	for _, m := range p.Mounts {
 		args = append(args, "--volume", expandHome(m))
@@ -173,6 +185,15 @@ func (p Podman) passed(s Start) []string {
 	return out
 }
 
+// StoreVolume is the volume that keeps slot n's nested image storage between
+// runs.
+func (p Podman) StoreVolume(n int) string { return fmt.Sprintf("%s-store%d", p.Prefix, n) }
+
+// legacyStoreVolume is where slot n's storage was kept while the nested
+// podman ran as the image's own user. Its files are owned the way that
+// podman laid them out, so it is not reused, only removed.
+func (p Podman) legacyStoreVolume(n int) string { return fmt.Sprintf("%s-slot%d", p.Prefix, n) }
+
 // Launch starts the sandbox and returns its container name.
 func (p Podman) Launch(ctx context.Context, s Start) (string, error) {
 	name := p.Name(s.RunID)
@@ -201,6 +222,11 @@ func (p Podman) Launch(ctx context.Context, s Start) (string, error) {
 		if err := ensureSource(expandHome(m)); err != nil {
 			return "", err
 		}
+	}
+	if s.Slot != 0 {
+		// Refused while a sandbox from before still uses it; the next run on
+		// the slot tries again.
+		_, _ = p.run(ctx, nil, "volume", "rm", "--ignore", p.legacyStoreVolume(s.Slot))
 	}
 	if _, err := p.run(ctx, s.Secrets, p.RunArgs(s)...); err != nil {
 		return "", fmt.Errorf("start sandbox: %w", err)

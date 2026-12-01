@@ -97,7 +97,7 @@ func TestIntegrationSandboxRunsAStackAndAnAgent(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		_ = exec.Command("podman", "rm", "--force", p.Name("build-1")).Run()
-		_ = exec.Command("podman", "volume", "rm", "--force", p.Prefix+"-slot1").Run()
+		_ = exec.Command("podman", "volume", "rm", "--force", p.StoreVolume(1)).Run()
 	})
 
 	// The origin is mounted read-only, so the agent pushes to a second,
@@ -249,7 +249,7 @@ func TestIntegrationSandboxStartsFromABake(t *testing.T) {
 		Mounts: []string{origin + ":" + origin + ":ro"}}
 	t.Cleanup(func() {
 		_ = exec.Command("podman", "rm", "--force", p.Name("build-1")).Run()
-		_ = exec.Command("podman", "volume", "rm", "--force", p.Prefix+"-slot1").Run()
+		_ = exec.Command("podman", "volume", "rm", "--force", p.StoreVolume(1)).Run()
 		_ = exec.Command("podman", "rmi", "--force", baked.Image).Run()
 	})
 

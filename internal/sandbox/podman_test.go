@@ -52,18 +52,23 @@ func TestRunArgsMountsAndLabels(t *testing.T) {
 		RunID: "build-7", Slot: 2, Spec: "/s/build-7.json", Log: "/l/build-7.log", Inbox: "/i/build-7",
 	})
 	line := strings.Join(args, " ")
+	if strings.Contains(line, "keep-id") {
+		t.Errorf("a sandbox must use podman's default mapping, which needs no copy of the image: %s", line)
+	}
 	for _, want := range []string{
 		"--name claudeflow-o-n-build-7",
 		"--label claudeflow.repo=o/n",
 		"--label claudeflow.slot=2",
-		"--userns=keep-id",
+		"--user 0:0",
+		"--env IS_SANDBOX=1",
+		"--privileged",
 		"--pids-limit=-1",
 		"--volume /l/build-7.log:/l/build-7.log",
 		"--volume /i/build-7:/i/build-7",
 		"--volume /s/build-7.json:/s/build-7.json:ro",
 		"--volume /usr/local/bin/claudeflow:/usr/local/bin/claudeflow:ro",
 		"--volume /repo/.git:" + MirrorPath + ":ro",
-		"--volume claudeflow-o-n-slot2:" + storagePath,
+		"--volume claudeflow-o-n-store2:/var/lib/containers",
 		"--volume /srv/cache:/cache:ro",
 	} {
 		if !strings.Contains(line, want) {

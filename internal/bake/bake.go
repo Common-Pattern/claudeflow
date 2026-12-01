@@ -230,7 +230,6 @@ func (b Baker) Bake(ctx context.Context) (Record, error) {
 		}
 		return failed, err
 	}
-	b.warm(ctx, r.Image)
 	r.At, r.Took, r.Log = started, time.Since(started), logPath
 	r.Superseded = prev.Superseded
 	if prev.Image != "" && prev.Image != r.Image {
@@ -269,11 +268,6 @@ func (b Baker) build(ctx context.Context, logPath string) (Record, error) {
 	defer os.RemoveAll(work)
 
 	args := []string{"build", "--pull=never", "--tag", b.Name, "--file", filepath.Join(work, "Containerfile")}
-	maps, err := b.keepIDMaps(ctx)
-	if err != nil {
-		return Record{}, err
-	}
-	args = append(args, maps...)
 	for _, m := range b.Mounts {
 		m = expandHome(m)
 		if err := ensureSource(m); err != nil {
@@ -282,19 +276,13 @@ func (b Baker) build(ctx context.Context, logPath string) (Record, error) {
 		args = append(args, "--volume", m)
 	}
 
-	// Every bake starts from the sandbox image. Building on the previous
-	// bake would write only what changed, but podman copies a whole image
-	// the first time it is used under a run's user mapping, where the kernel
-	// cannot shift IDs on a mount, and a chain of bakes keeps every link's
-	// copy: gigabytes per bake. One bake and one copy is the cheaper trade.
-	user, err := b.inspect(ctx, base, "{{.Config.User}}")
-	if err != nil {
-		return Record{}, err
-	}
+	// Every bake starts from the sandbox image, and an image builds on
+	// nothing that will not be used again: a bake carries one layer of its
+	// own, which goes with it.
 	if err := b.source(ctx, filepath.Join(work, "src"), commit); err != nil {
 		return Record{}, fmt.Errorf("prepare the source: %w", err)
 	}
-	containerfile := b.containerfile(base, strings.TrimSpace(user), commit)
+	containerfile := b.containerfile(base, commit)
 	b.logf("bake: building %s at %s from %s (log %s)", b.Name, short(commit), b.Base, logPath)
 	if err := os.WriteFile(filepath.Join(work, "Containerfile"), []byte(containerfile), 0o644); err != nil {
 		return Record{}, err
@@ -310,30 +298,6 @@ func (b Baker) build(ctx context.Context, logPath string) (Record, error) {
 		return Record{}, err
 	}
 	return Record{Image: id, Base: base, Commit: commit}, nil
-}
-
-// warm makes podman prepare the new bake for a run.
-//
-// A run is started with --userns=keep-id. Where the kernel cannot shift IDs
-// on a mount, podman gives an image its first such container by copying the
-// whole image with its owners changed, and keeps the copy: for a few
-// gigabytes that is a minute and a half. Paying it here, in the background,
-// keeps it off the first run after every bake.
-func (b Baker) warm(ctx context.Context, image string) {
-	if os.Getuid() == 0 {
-		return
-	}
-	began := time.Now()
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
-	defer cancel()
-	var stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, b.podman(), "run", "--rm", "--userns=keep-id", "--entrypoint", "true", image)
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		b.logf("bake: could not prepare %s for runs (%v: %s); the first run will", short(image), err, strings.TrimSpace(stderr.String()))
-		return
-	}
-	b.logf("bake: prepared %s for runs in %s", short(image), time.Since(began).Truncate(time.Second))
 }
 
 // source makes the checkout that goes into the image: the integration branch
@@ -357,82 +321,18 @@ func (b Baker) source(ctx context.Context, dir, commit string) error {
 	return nil
 }
 
-// keepIDMaps are the build's user namespace mappings: the ones a run's
-// --userns=keep-id gives it, which podman build does not offer by name.
+// containerfile is the bake's build: the checkout, and the install hook run
+// in it as a run runs it.
 //
-// A run's image user is the operator, so what it writes through a mount is
-// the operator's and a mount the operator owns is its own. The install hook
-// must see the same at bake time: a tool's lock directory on a mount is
-// refused unless the user owns it, and anything written into a shared store
-// must be the operator's, not a subordinate ID the host cannot use.
-//
-// The operator's ID maps to itself, and the IDs around it to the operator's
-// subordinate range, as keep-id lays them out. Rootful podman needs none.
-func (b Baker) keepIDMaps(ctx context.Context) ([]string, error) {
-	if os.Getuid() == 0 {
-		return nil, nil
-	}
-	out, err := b.run(ctx, "info", "--format", "{{json .Host.IDMappings}}")
-	if err != nil {
-		return nil, err
-	}
-	var m struct {
-		UIDMap []idMap `json:"uidmap"`
-		GIDMap []idMap `json:"gidmap"`
-	}
-	if err := json.Unmarshal([]byte(out), &m); err != nil {
-		return nil, fmt.Errorf("read podman's ID mappings: %w", err)
-	}
-	var args []string
-	for _, kind := range []struct {
-		flag string
-		id   int
-		maps []idMap
-	}{
-		{"--userns-uid-map", os.Getuid(), m.UIDMap},
-		{"--userns-gid-map", os.Getgid(), m.GIDMap},
-	} {
-		sub := subordinate(kind.maps)
-		if sub <= kind.id {
-			return nil, fmt.Errorf("the subordinate ID range (%d) is too small to map ID %d as a run does", sub, kind.id)
-		}
-		args = append(args,
-			fmt.Sprintf("%s=0:1:%d", kind.flag, kind.id),
-			fmt.Sprintf("%s=%d:0:1", kind.flag, kind.id),
-			fmt.Sprintf("%s=%d:%d:%d", kind.flag, kind.id+1, kind.id+1, sub-kind.id))
-	}
-	return args, nil
-}
-
-type idMap struct {
-	ContainerID int `json:"container_id"`
-	Size        int `json:"size"`
-}
-
-// subordinate is the size of the rootless namespace's subordinate range: the
-// mapping that starts at ID 1.
-func subordinate(maps []idMap) int {
-	for _, m := range maps {
-		if m.ContainerID == 1 {
-			return m.Size
-		}
-	}
-	return 0
-}
-
-// containerfile is the bake's build: the checkout, owned by the image's user,
-// and the install hook run in it as a run would run it.
-func (b Baker) containerfile(base, user, commit string) string {
+// A run is the container's root, which in a rootless container is the
+// operator; so is the bake. Under podman's default mapping the hook sees a
+// mount the operator owns as its own, and what it writes through one is the
+// operator's, exactly as in a run.
+func (b Baker) containerfile(base, commit string) string {
 	var f strings.Builder
 	fmt.Fprintf(&f, "FROM %s\n", base)
-	// The work directory's parents, created as the image's user, so that the
-	// run owns everything on its path as it would without a bake.
-	fmt.Fprintf(&f, "RUN %s\n", jsonArgs("mkdir", "-p", b.Workdir))
-	if user != "" {
-		fmt.Fprintf(&f, "COPY --chown=%s src/ %s/\n", user, b.Workdir)
-	} else {
-		fmt.Fprintf(&f, "COPY src/ %s/\n", b.Workdir)
-	}
+	f.WriteString("USER root\n")
+	fmt.Fprintf(&f, "COPY src/ %s/\n", b.Workdir)
 	if b.Install != "" {
 		fmt.Fprintf(&f, "RUN %s\n", jsonArgs("env",
 			"CLAUDEFLOW_WORKTREE="+b.Workdir, "CLAUDEFLOW_REPO="+b.Repo, "CLAUDEFLOW_BAKE=1",

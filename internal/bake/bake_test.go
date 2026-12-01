@@ -88,27 +88,23 @@ func TestSourceIsTheBranchWithTheRunsRemoteAndNothingOfTheHost(t *testing.T) {
 	}
 }
 
-func TestContainerfileCopiesAsTheImageUserAndRunsTheHookUnquoted(t *testing.T) {
+func TestContainerfileBakesAsRootAndRunsTheHookUnquoted(t *testing.T) {
 	b := Baker{Repo: "acme/app", Workdir: "/home/podman/work/app", Install: `pnpm install --frozen-lockfile && echo "done"`}
-	f := b.containerfile("sha256:base", "podman", "abc123")
+	f := b.containerfile("sha256:base", "abc123")
 	for _, want := range []string{
-		"FROM sha256:base\n",
-		`RUN ["mkdir","-p","/home/podman/work/app"]`,
-		"COPY --chown=podman src/ /home/podman/work/app/\n",
+		"FROM sha256:base\nUSER root\n",
+		"COPY src/ /home/podman/work/app/\n",
 		`"sh","-c","cd \"$CLAUDEFLOW_WORKTREE\" \u0026\u0026 pnpm install --frozen-lockfile \u0026\u0026 echo \"done\""`,
 		`claudeflow.bake.commit="abc123"`,
+		"CLAUDEFLOW_BAKE=1",
 	} {
 		if !strings.Contains(f, want) {
 			t.Errorf("Containerfile lacks %q:\n%s", want, f)
 		}
 	}
-	if !strings.Contains(f, "CLAUDEFLOW_BAKE=1") {
-		t.Errorf("the hook is not told it is a bake:\n%s", f)
-	}
-
 	b.Install = ""
-	if f := b.containerfile("sha256:base", "", "abc"); strings.Contains(f, "sh\",\"-c") || !strings.Contains(f, "COPY src/ /home/podman/work/app/\n") {
-		t.Errorf("with no hook and no image user:\n%s", f)
+	if f := b.containerfile("sha256:base", "abc"); strings.Contains(f, "RUN") {
+		t.Errorf("with no hook there is nothing to run:\n%s", f)
 	}
 }
 
@@ -161,13 +157,13 @@ func TestIntegrationBakeIsUsedUntilAWatchedFileChanges(t *testing.T) {
 	}
 
 	// The checkout and the installed dependency are in the image, owned by
-	// the image's user, with the run's remote.
+	// root, which a run is, with the run's remote.
 	out, err := exec.Command("podman", "run", "--rm", image, "sh", "-c",
 		`cd /home/podman/work/app && cat node_modules/marker && stat -c %U . node_modules && git remote get-url origin && git rev-parse HEAD`).CombinedOutput()
 	if err != nil {
 		t.Fatalf("run the bake: %v\n%s", err, out)
 	}
-	for _, want := range []string{"installed", "podman\npodman", "https://example.invalid/app.git", first.Commit} {
+	for _, want := range []string{"installed", "root\nroot", "https://example.invalid/app.git", first.Commit} {
 		if !strings.Contains(string(out), want) {
 			t.Errorf("baked image lacks %q:\n%s", want, out)
 		}

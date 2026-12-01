@@ -148,7 +148,7 @@ fi
 		for _, id := range []string{"build-1"} {
 			_ = exec.Command("podman", "rm", "--force", cs.p.Name(id)).Run()
 		}
-		_ = exec.Command("podman", "volume", "rm", "--force", cs.p.Prefix+"-slot1").Run()
+		_ = exec.Command("podman", "volume", "rm", "--force", cs.p.StoreVolume(1)).Run()
 	})
 
 	ctx := t.Context()

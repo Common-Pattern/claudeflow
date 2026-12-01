@@ -309,8 +309,8 @@ type Paths struct {
 // a host process with the operator's own credentials.
 //
 // "container" gives every run a fresh container instead. The run clones its
-// branch inside it, brings the project's stack up on a nested, rootless podman
-// inside it, and runs the agent inside it. Nothing the run does reaches the
+// branch inside it, brings the project's stack up on a podman nested inside
+// it, and runs the agent inside it. Nothing the run does reaches the
 // host except its log, its comment inbox and the GitHub branch it pushes; a
 // run's leftovers cannot reach the next run, because the next run is a new
 // container.
@@ -322,8 +322,8 @@ type Sandbox struct {
 	// is the reference, and a project adds its own toolchain on top.
 	Image string `yaml:"image"`
 	// Bin is the container engine on the host. Only podman is supported:
-	// rootless podman inside rootless podman is what gives a run its own
-	// stack without root on the host.
+	// podman nested inside rootless podman is what gives a run its own stack
+	// without root on the host.
 	Bin string `yaml:"bin"`
 	// Env names variables passed from claudeflow's own environment into every
 	// run, by name only: the values never appear in a command line or a file.
@@ -687,7 +687,7 @@ func (c Config) Validate() error {
 			return fmt.Errorf("%w: sandbox.image is required for a container sandbox", ErrInvalid)
 		}
 		if c.Sandbox.Bin != "podman" {
-			return fmt.Errorf("%w: sandbox.bin must be podman — a run's own stack needs rootless podman inside rootless podman", ErrInvalid)
+			return fmt.Errorf("%w: sandbox.bin must be podman — a run's own stack needs podman nested inside rootless podman", ErrInvalid)
 		}
 		if c.Sandbox.Bake.Every < 0 {
 			return fmt.Errorf("%w: sandbox.bake.every must not be negative; 0 turns baking off", ErrInvalid)
