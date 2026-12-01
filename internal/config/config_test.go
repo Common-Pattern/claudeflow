@@ -438,8 +438,8 @@ func TestContainerSandboxValidation(t *testing.T) {
 		{"with an image", "sandbox:\n  kind: container\n  image: localhost/x\n", true},
 		{"only podman", "sandbox:\n  kind: container\n  image: x\n  bin: docker\n", false},
 		{"unknown kind", "sandbox:\n  kind: vm\n", false},
-		{"good mount", "sandbox:\n  kind: container\n  image: x\n  mounts: [\"~/.claude:/home/podman/.claude:ro\"]\n", true},
-		{"relative container path", "sandbox:\n  kind: container\n  image: x\n  mounts: [\"/a:b\"]\n", false},
+		// Removed: kept in the schema only to explain why it is refused.
+		{"mounts", "sandbox:\n  kind: container\n  image: x\n  mounts: [\"~/.claude:/home/podman/.claude:ro\"]\n", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			_, err := Parse([]byte(base+c.yaml), t.TempDir())

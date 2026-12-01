@@ -134,7 +134,6 @@ fi
 	e.Cfg.Agent.Command = filepath.Join(scripts, "agent")
 	e.Cfg.Sandbox = config.Sandbox{
 		Kind: config.SandboxContainer, Bin: "podman", Image: image, Remote: origin,
-		Mounts: []string{origin + ":" + origin, scripts + ":" + scripts + ":ro"},
 	}
 	e.Repo = git.New(root)
 	sb, err := NewContainerSandbox(e)
@@ -143,6 +142,8 @@ fi
 	}
 	cs := sb.(containerSandbox)
 	cs.p.Self = buildSelf(t, dir)
+	// The test's origin and agent are paths on this host.
+	cs.p.Volumes = []string{origin + ":" + origin, scripts + ":" + scripts + ":ro"}
 	e.Sandbox = cs
 	t.Cleanup(func() {
 		for _, id := range []string{"build-1"} {

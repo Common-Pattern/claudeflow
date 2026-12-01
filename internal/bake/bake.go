@@ -57,10 +57,6 @@ type Baker struct {
 	Workdir string
 	// Install is the project's install hook. Empty bakes the checkout alone.
 	Install string
-	// Mounts are the sandbox's bind mounts, "host:container[:ro]", given to
-	// the install hook as they are given to a run, so that a tool keeping a
-	// store on one finds it at the same path at bake time and at run time.
-	Mounts []string
 	// Every is the longest a bake is kept.
 	Every time.Duration
 	// Watch lists the git pathspecs whose change on the integration branch
@@ -268,13 +264,6 @@ func (b Baker) build(ctx context.Context, logPath string) (Record, error) {
 	defer os.RemoveAll(work)
 
 	args := []string{"build", "--pull=never", "--tag", b.Name, "--file", filepath.Join(work, "Containerfile")}
-	for _, m := range b.Mounts {
-		m = expandHome(m)
-		if err := ensureSource(m); err != nil {
-			return Record{}, err
-		}
-		args = append(args, "--volume", m)
-	}
 
 	// Every bake starts from the sandbox image, and an image builds on
 	// nothing that will not be used again: a bake carries one layer of its
@@ -324,10 +313,8 @@ func (b Baker) source(ctx context.Context, dir, commit string) error {
 // containerfile is the bake's build: the checkout, and the install hook run
 // in it as a run runs it.
 //
-// A run is the container's root, which in a rootless container is the
-// operator; so is the bake. Under podman's default mapping the hook sees a
-// mount the operator owns as its own, and what it writes through one is the
-// operator's, exactly as in a run.
+// A run is the container's root, and so is the bake, so what the hook
+// installs is laid out as a run will find it.
 func (b Baker) containerfile(base, commit string) string {
 	var f strings.Builder
 	fmt.Fprintf(&f, "FROM %s\n", base)
@@ -448,28 +435,4 @@ func short(id string) string {
 		return id[:12]
 	}
 	return id
-}
-
-// ensureSource creates the host side of a "host:container[:opts]" mount when
-// nothing is there, as a run does.
-func ensureSource(mount string) error {
-	host, _, _ := strings.Cut(mount, ":")
-	if host == "" || !filepath.IsAbs(host) {
-		return nil
-	}
-	if _, err := os.Lstat(host); !errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	return os.MkdirAll(host, 0o700)
-}
-
-func expandHome(mount string) string {
-	if !strings.HasPrefix(mount, "~/") {
-		return mount
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return mount
-	}
-	return filepath.Join(home, mount[2:])
 }

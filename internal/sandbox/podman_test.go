@@ -1,8 +1,6 @@
 package sandbox
 
 import (
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -14,9 +12,7 @@ func testPodman() Podman {
 		Prefix: "claudeflow-o-n",
 		Repo:   "o/n",
 		Pass:   []string{"CF_TEST_PASSED", "CF_TEST_UNSET"},
-		Mounts: []string{"/srv/cache:/cache:ro"},
 		Self:   "/usr/local/bin/claudeflow",
-		Mirror: "/repo/.git",
 	}
 }
 
@@ -52,6 +48,9 @@ func TestRunArgsMountsAndLabels(t *testing.T) {
 		RunID: "build-7", Slot: 2, Spec: "/s/build-7.json", Log: "/l/build-7.log", Inbox: "/i/build-7",
 	})
 	line := strings.Join(args, " ")
+	if strings.Contains(line, "mirror") {
+		t.Errorf("a run borrows nothing from the host's checkout: %s", line)
+	}
 	if strings.Contains(line, "keep-id") {
 		t.Errorf("a sandbox must use podman's default mapping, which needs no copy of the image: %s", line)
 	}
@@ -67,9 +66,7 @@ func TestRunArgsMountsAndLabels(t *testing.T) {
 		"--volume /i/build-7:/i/build-7",
 		"--volume /s/build-7.json:/s/build-7.json:ro",
 		"--volume /usr/local/bin/claudeflow:/usr/local/bin/claudeflow:ro",
-		"--volume /repo/.git:" + MirrorPath + ":ro",
 		"--volume claudeflow-o-n-store2:/var/lib/containers",
-		"--volume /srv/cache:/cache:ro",
 	} {
 		if !strings.Contains(line, want) {
 			t.Errorf("args lack %q:\n%s", want, line)
@@ -86,29 +83,6 @@ func TestRunArgsNoStorageWithoutASlot(t *testing.T) {
 	args := testPodman().RunArgs(Start{RunID: "plan-7", Spec: "/s/p.json", Log: "/l/p.log"})
 	if strings.Contains(strings.Join(args, " "), storagePath) {
 		t.Errorf("a slotless run got image storage: %v", args)
-	}
-}
-
-// A mount source that is not there yet is made, as Docker would: a fresh
-// /run/user after a reboot holds none of the directories tools keep there.
-func TestEnsureSourceCreatesAMissingDirectory(t *testing.T) {
-	dir := t.TempDir()
-	missing := filepath.Join(dir, "run", "pnpm-locks")
-	if err := ensureSource(missing + ":/tmp/pnpm-locks"); err != nil {
-		t.Fatal(err)
-	}
-	if info, err := os.Stat(missing); err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
-		t.Fatalf("source = %v, %v; want a 0700 directory", info, err)
-	}
-	file := filepath.Join(dir, "f")
-	if err := os.WriteFile(file, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := ensureSource(file + ":/f:ro"); err != nil {
-		t.Fatalf("existing file: %v", err)
-	}
-	if info, _ := os.Stat(file); info.IsDir() {
-		t.Fatal("replaced an existing file")
 	}
 }
 

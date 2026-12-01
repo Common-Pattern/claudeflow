@@ -49,9 +49,7 @@ func NewContainerSandbox(e Engine) (Sandbox, error) {
 		Prefix: "claudeflow-" + slug(e.Cfg.Repo),
 		Repo:   e.Cfg.Repo,
 		Pass:   c.Env,
-		Mounts: c.Mounts,
 		Self:   self,
-		Mirror: gitDir(e.Cfg.Paths.Root),
 	}
 	cs := containerSandbox{e: e, p: p}
 	if c.Baking() {
@@ -86,7 +84,6 @@ func NewBaker(cfg config.Config, st *state.Store, log func(string, ...any)) bake
 		Branch:  cfg.Branches.Integration,
 		Workdir: sandboxWorkdir(cfg.Repo),
 		Install: cfg.Hooks.Install,
-		Mounts:  cfg.Sandbox.Mounts,
 		Every:   cfg.Sandbox.Bake.Every,
 		Watch:   watch,
 		Dir:     filepath.Join(st.Dir(), "bake"),
@@ -132,16 +129,13 @@ func (s containerSandbox) Launch(ctx context.Context, l Launch) (state.Run, erro
 	// run is. See package hostlogin.
 	claudeDir := hostlogin.ConfigDir()
 	if _, err := os.Stat(claudeDir); err != nil {
-		e.logf("%s: no Claude Code directory on this host to share with the sandbox (%v); the agent will have no login unless sandbox.env or sandbox.mounts gives it one", r.ID(), err)
+		e.logf("%s: no Claude Code directory on this host to share with the sandbox (%v); the agent will have no login unless sandbox.env passes it a credential", r.ID(), err)
 		claudeDir = ""
 	} else {
 		spec.Env["CLAUDE_CONFIG_DIR"] = claudeDir
 		if err := hostlogin.ShareAccount(hostlogin.AccountPath(), hostlogin.SharedAccountPath()); err != nil {
 			e.logf("%s: could not give sandboxes the host's Claude account (%v); runs may report as a new install", r.ID(), err)
 		}
-	}
-	if s.p.Mirror != "" {
-		spec.Mirror = sandbox.MirrorPath
 	}
 	spec.AuthorName, spec.AuthorEmail = authorOf(ctx, e.Repo)
 	if spec.Stack {
@@ -333,16 +327,6 @@ func authorOf(ctx context.Context, repo *git.Repo) (name, email string) {
 	name, _ = repo.Run(ctx, "config", "user.name")
 	email, _ = repo.Run(ctx, "config", "user.email")
 	return strings.TrimSpace(name), strings.TrimSpace(email)
-}
-
-// gitDir is the checkout's git directory, for clones to borrow objects from.
-// Empty when there is none, and a clone then fetches everything.
-func gitDir(root string) string {
-	out, err := exec.Command("git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
 }
 
 // slug makes a repository name safe for container and volume names.

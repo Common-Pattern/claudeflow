@@ -88,12 +88,11 @@ func TestIntegrationSandboxRunsAStackAndAnAgent(t *testing.T) {
 
 	stamp := fmt.Sprintf("%d", time.Now().UnixNano())
 	p := Podman{
-		Image:  image,
-		Prefix: "cftest-" + stamp,
-		Repo:   "test/" + stamp,
-		Self:   self,
-		Mirror: origin,
-		Mounts: []string{origin + ":" + origin + ":ro"},
+		Image:   image,
+		Prefix:  "cftest-" + stamp,
+		Repo:    "test/" + stamp,
+		Self:    self,
+		Volumes: []string{origin + ":" + origin + ":ro"},
 	}
 	t.Cleanup(func() {
 		_ = exec.Command("podman", "rm", "--force", p.Name("build-1")).Run()
@@ -104,7 +103,7 @@ func TestIntegrationSandboxRunsAStackAndAnAgent(t *testing.T) {
 	// writable bare repository standing in for GitHub.
 	pushTo := filepath.Join(dir, "pushed.git")
 	run(t, dir, "git", "init", "--quiet", "--bare", pushTo)
-	p.Mounts = append(p.Mounts, pushTo+":"+pushTo)
+	p.Volumes = append(p.Volumes, pushTo+":"+pushTo)
 
 	agent := `set -e
 curl -fsS "$WEB" >/dev/null && echo '{"type":"probe","web":"ok"}'
@@ -127,7 +126,6 @@ exit 3
 	spec := Spec{
 		RunID:        "build-1",
 		Remote:       origin,
-		Mirror:       MirrorPath,
 		Workdir:      "/home/podman/work/repo",
 		Branch:       "claude/build-1",
 		StartPoint:   "main",
@@ -246,7 +244,7 @@ func TestIntegrationSandboxStartsFromABake(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := Podman{Image: image, Prefix: "cftest-" + stamp, Repo: "test/" + stamp, Self: self,
-		Mounts: []string{origin + ":" + origin + ":ro"}}
+		Volumes: []string{origin + ":" + origin + ":ro"}}
 	t.Cleanup(func() {
 		_ = exec.Command("podman", "rm", "--force", p.Name("build-1")).Run()
 		_ = exec.Command("podman", "volume", "rm", "--force", p.StoreVolume(1)).Run()

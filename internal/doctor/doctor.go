@@ -209,10 +209,6 @@ func checkSandboxCredentials(o Options) Result {
 			return Result{"sandbox credentials", OK, "passing " + strings.Join(o.Cfg.Sandbox.Env, ", "), ""}
 		}
 	}
-	if len(o.Cfg.Sandbox.Mounts) > 0 {
-		return Result{"sandbox credentials", Warn, "no variable in sandbox.env is set and this host has no Claude login to share; relying on sandbox.mounts",
-			"make sure a mount carries the agent CLI's credentials"}
-	}
 	return Result{"sandbox credentials", Warn, "nothing gives the agent CLI a credential",
 		"log in with claude on this host, or run claude setup-token, export CLAUDE_CODE_OAUTH_TOKEN for claudeflow, and list it in sandbox.env"}
 }

@@ -162,9 +162,6 @@ func checkout(ctx context.Context, spec Spec, note func(string, ...any)) error {
 	} else {
 		note("cloning %s into %s", spec.Remote, spec.Workdir)
 		args := []string{"-c", "credential.helper=" + credentialHelper, "clone", "--no-checkout", "--quiet"}
-		if spec.Mirror != "" {
-			args = append(args, "--reference-if-able", spec.Mirror)
-		}
 		args = append(args, spec.Remote, spec.Workdir)
 		if err := git(ctx, "", args...); err != nil {
 			return err

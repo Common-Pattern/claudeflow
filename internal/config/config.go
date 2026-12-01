@@ -332,9 +332,8 @@ type Sandbox struct {
 	// instead. GitHub's token is passed without being listed: see the
 	// README.
 	Env []string `yaml:"env"`
-	// Mounts are extra bind mounts, "host:container" or "host:container:ro".
-	// A leading ~ on the host side is the operator's home directory. A host
-	// side that does not exist yet is created as a directory, as Docker does.
+	// Mounts is no longer supported, and is kept only to say so: it shared
+	// caches with the host, which a baked image now holds instead.
 	Mounts []string `yaml:"mounts"`
 	// Remote is what a run clones and pushes. Defaults to the repository on
 	// github.com over HTTPS.
@@ -680,6 +679,9 @@ func (c Config) Validate() error {
 	if c.Paths.Root == "" {
 		return fmt.Errorf("%w: paths.root is required", ErrInvalid)
 	}
+	if len(c.Sandbox.Mounts) > 0 {
+		return fmt.Errorf("%w: sandbox.mounts has been removed: a run no longer shares caches with this host, it starts from a baked image with its dependencies installed (sandbox.bake); delete sandbox.mounts and put whatever it carried in the install hook", ErrInvalid)
+	}
 	switch c.Sandbox.Kind {
 	case SandboxLocal:
 	case SandboxContainer:
@@ -692,11 +694,7 @@ func (c Config) Validate() error {
 		if c.Sandbox.Bake.Every < 0 {
 			return fmt.Errorf("%w: sandbox.bake.every must not be negative; 0 turns baking off", ErrInvalid)
 		}
-		for _, m := range c.Sandbox.Mounts {
-			if parts := strings.Split(m, ":"); len(parts) < 2 || len(parts) > 3 || parts[0] == "" || !strings.HasPrefix(parts[1], "/") {
-				return fmt.Errorf("%w: sandbox.mounts entry %q must be host:/container or host:/container:ro", ErrInvalid, m)
-			}
-		}
+
 	default:
 		return fmt.Errorf("%w: sandbox.kind must be %q or %q, not %q", ErrInvalid, SandboxLocal, SandboxContainer, c.Sandbox.Kind)
 	}

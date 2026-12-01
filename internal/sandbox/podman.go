@@ -3,9 +3,7 @@ package sandbox
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,10 +12,6 @@ import (
 	"strings"
 	"time"
 )
-
-// MirrorPath is where the host's git directory is mounted, read-only, for a
-// clone to borrow objects from.
-const MirrorPath = "/claudeflow/mirror.git"
 
 // storagePath is where the nested podman, running as the container's root,
 // keeps images and containers.
@@ -36,13 +30,13 @@ type Podman struct {
 	Repo string
 	// Pass names environment variables handed to every container by name.
 	Pass []string
-	// Mounts are extra "host:container[:ro]" bind mounts.
-	Mounts []string
 	// Self is the claudeflow binary on the host. It is mounted at the same
 	// path inside, and is the container's command.
 	Self string
-	// Mirror is a git directory on the host to lend objects from. Optional.
-	Mirror string
+	// Volumes are extra "host:container[:ro]" bind mounts. Only tests set
+	// them, because their remotes are paths on the host: nothing a project
+	// configures reaches a run except through its image.
+	Volumes []string
 }
 
 // Start describes one sandbox to start.
@@ -136,9 +130,6 @@ func (p Podman) RunArgs(s Start) []string {
 	if s.Inbox != "" {
 		args = append(args, "--volume", s.Inbox+":"+s.Inbox)
 	}
-	if p.Mirror != "" {
-		args = append(args, "--volume", p.Mirror+":"+MirrorPath+":ro")
-	}
 	if s.ClaudeDir != "" {
 		args = append(args, "--volume", s.ClaudeDir+":"+s.ClaudePath)
 	}
@@ -151,8 +142,8 @@ func (p Podman) RunArgs(s Start) []string {
 	if s.Slot != 0 {
 		args = append(args, "--volume", p.StoreVolume(s.Slot)+":"+storagePath)
 	}
-	for _, m := range p.Mounts {
-		args = append(args, "--volume", expandHome(m))
+	for _, v := range p.Volumes {
+		args = append(args, "--volume", v)
 	}
 	for _, name := range p.passed(s) {
 		args = append(args, "--env", name)
@@ -211,15 +202,6 @@ func (p Podman) Launch(ctx context.Context, s Start) (string, error) {
 	}
 	if s.Inbox != "" {
 		if err := os.MkdirAll(s.Inbox, 0o755); err != nil {
-			return "", err
-		}
-	}
-	// A mount whose source does not exist yet is created as a directory, as
-	// Docker does and podman does not. Some sources come and go with the
-	// host: /run/user is emptied at every boot, and the directories a tool
-	// keeps there exist only once it has run.
-	for _, m := range p.Mounts {
-		if err := ensureSource(expandHome(m)); err != nil {
 			return "", err
 		}
 	}
@@ -300,28 +282,4 @@ func touch(path string) error {
 		return err
 	}
 	return f.Close()
-}
-
-// ensureSource creates the host side of a "host:container[:opts]" mount when
-// nothing is there.
-func ensureSource(mount string) error {
-	host, _, _ := strings.Cut(mount, ":")
-	if host == "" || !filepath.IsAbs(host) {
-		return nil
-	}
-	if _, err := os.Lstat(host); !errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	return os.MkdirAll(host, 0o700)
-}
-
-func expandHome(mount string) string {
-	if !strings.HasPrefix(mount, "~/") {
-		return mount
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return mount
-	}
-	return filepath.Join(home, mount[2:])
 }

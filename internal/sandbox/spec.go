@@ -29,9 +29,6 @@ type Spec struct {
 
 	// Remote is the repository URL to clone and push.
 	Remote string `json:"remote"`
-	// Mirror, when set, is a path inside the container holding a git
-	// directory to borrow objects from, so the clone does not fetch them all.
-	Mirror string `json:"mirror,omitempty"`
 	// Workdir is where the checkout goes inside the container.
 	Workdir string `json:"workdir"`
 	// Branch is the run's branch. Empty for a run that works on no branch —

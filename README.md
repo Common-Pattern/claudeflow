@@ -661,20 +661,13 @@ command line or a file, and the CLI uses it in preference to the shared login.
   6.x fails every exec into a container Docker Compose created, healthchecks
   included, because the sandbox's `oom_score_adj` of 200 cannot be
   lowered to the 0 Compose asks for. The reference image makes sure of it.
-- A `sandbox.mounts` source that does not exist yet is created as a directory,
-  as Docker does. That is what lets a run share a tool's lock directory in
-  `/run/user/<uid>`, which every boot empties. For pnpm, mount the host's store
-  at the same path, and its lock directories from `/run/user/<uid>` at
-  `/tmp/pnpm-store-operation-locks-0` and `/tmp/pnpm-dir-locks-0`, so the
-  host's pnpm and a run's wait for each other. pnpm names them by user ID, and
-  a run is root:
-
-  ```yaml
-  mounts:
-    - ~/.local/share/pnpm/store:/home/you/.local/share/pnpm/store
-    - /run/user/1000/pnpm-store-operation-locks-1000:/tmp/pnpm-store-operation-locks-0
-    - /run/user/1000/pnpm-dir-locks-1000:/tmp/pnpm-dir-locks-0
-  ```
+- Nothing of this host's is mounted into a run beyond its log, its inbox, its
+  spec, claudeflow's binary, `~/.claude` and its prepared data. Caches are not
+  shared: a run starts from a baked image with its dependencies already
+  installed (see below), and anything else it needs belongs in the image or the
+  install hook. `sandbox.mounts`, which shared caches with this host before
+  baking, has been removed; a config that still sets it is refused with a note
+  saying so.
 - Each slot keeps its nested image storage in a volume, so a stack's images
   are pulled once per slot rather than once per run. Containers, volumes and
   networks in it are removed before every run.
@@ -734,10 +727,10 @@ meanwhile. `claudeflow bake` shows the current bake and whether one is due, and
 **What goes into the image.** The source comes from the host checkout's
 `origin/<integration>`, with the run's remote as `origin` and no credential.
 Building an image needs no token, and no image holds one. The install hook runs
-as the image's user, with `CLAUDEFLOW_BAKE=1` set and the same `sandbox.mounts`
-a run gets. So a tool that keeps a store on a mount, such as pnpm, finds it at
-the same path when baking and when running. Variables in `sandbox.env` are
-*not* given to the bake. A hook that needs one, for example a private
+as root, as a run does, with `CLAUDEFLOW_BAKE=1` set, and whatever it installs
+— packages, toolchains, browsers, module caches — is in the image a run starts
+from. Make it install everything a run would otherwise fetch. Variables in
+`sandbox.env` are *not* given to the bake. A hook that needs one, for example a private
 registry's token, has to cope without it at bake time.
 
 **When it is used.** A run uses the bake only if it was baked from the current
@@ -750,10 +743,9 @@ The nested image store is a per-slot volume, as without a bake, so the stack's
 images are not part of the bake.
 
 **What a bake costs.** Each bake is a full build from `sandbox.image`: the
-install hook lays down every dependency again, from the store when one is
-mounted, so nothing is downloaded twice, and podman commits the result as one
-layer. For a large pnpm workspace that is under a minute and about 2 GB, and
-the previous bake is removed once no run uses it. The bake runs as root, as a
+install hook downloads and installs every dependency, and podman commits the
+result as one layer. For a large pnpm workspace that is a minute or two and
+about 2 GB, and the previous bake is removed once no run uses it. The bake runs as root, as a
 run does, so the image is used exactly as built: the first run on a new bake
 starts in seconds.
 
