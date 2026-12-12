@@ -420,6 +420,10 @@ func (s SpritesSandbox) BuildImage(ctx context.Context) (SpriteImage, error) {
 // and no layer, so the checkpoint holds none.
 func (s SpritesSandbox) bakeImage(ctx context.Context, name string, img *SpriteImage, step func(string, string, error) error) error {
 	cfg := s.e.Cfg
+	// The run container mounts the agent's config directory; it must exist.
+	if _, err := s.c.Exec(ctx, nil, name, "sudo", "mkdir", "-p", spriteClaudeDir); err != nil {
+		return err
+	}
 	if err := step("claudeflow", "", s.c.Send(ctx, name, s.self, s.self, "755")); err != nil {
 		return err
 	}
