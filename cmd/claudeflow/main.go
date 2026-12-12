@@ -60,6 +60,8 @@ Commands:
   housekeep      reclaim landed worktrees now
   data [prepare] show the prepared data runs are given, or prepare it now
   bake [now]     show the image runs start from, or bake a new one now
+  sprites [build]
+                 show the sprite image runs fork, or build a new one now
   actions [serve | base | bake]
                  show this repository's Actions runners; run its jobs and
                  nothing else; or build its runner base or bake now
@@ -198,6 +200,8 @@ func run() error {
 		return runData(ctx, cfg, st, rest)
 	case "bake":
 		return runBake(ctx, cfg, st, rest)
+	case "sprites":
+		return runSprites(ctx, cfg, st, rest)
 	case "actions":
 		return runActions(ctx, cfg, cfgSrc, rest)
 	case "labels":
@@ -268,7 +272,15 @@ func engine(cfg config.Config, st *state.Store) tick.Engine {
 		Repo:   git.New(cfg.Paths.Root),
 		Log:    logf,
 	}
-	if cfg.Sandbox.Containerised() {
+	switch cfg.Sandbox.Kind {
+	case config.SandboxSprites:
+		sb, err := tick.NewSpritesSandbox(e)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "claudeflow:", err)
+			os.Exit(1)
+		}
+		e.Sandbox = sb
+	case config.SandboxContainer:
 		sb, err := tick.NewContainerSandbox(e)
 		if err != nil {
 			// Falling back to the host would run an agent configured to be
@@ -322,6 +334,9 @@ func serve(ctx context.Context, cfg config.Config, src configSource, st *state.S
 	}
 	if cfg.Sandbox.Baking() {
 		go refreshBake(ctx, cfg, st)
+	}
+	if sb, ok := e.Sandbox.(tick.SpritesSandbox); ok {
+		go sb.Serve(ctx, 10*time.Minute)
 	}
 	if cfg.Actions.Enabled() {
 		go actions.New(cfg, logf).Serve(ctx)
@@ -435,6 +450,14 @@ func status(ctx context.Context, cfg config.Config, st *state.Store) error {
 	}
 	if cfg.Sandbox.Baking() {
 		fmt.Println(bakeSummary(ctx, baker(cfg, st), now))
+	}
+	if sb, ok := eng.Sandbox.(tick.SpritesSandbox); ok {
+		if img, ok := sb.Image(); ok {
+			fmt.Printf("sprites: image %s@%s, built %s ago from %.12s\n", img.Sprite, img.Checkpoint,
+				now.Sub(img.At).Truncate(time.Minute), img.Commit)
+		} else {
+			fmt.Println("sprites: no image yet; serve builds one")
+		}
 	}
 	if cfg.Actions.Enabled() {
 		for _, l := range actions.New(cfg, logf).Summary(ctx, now) {

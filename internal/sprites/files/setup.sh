@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Makes a fresh Sprites 2 sprite (created with --init systemd) a GitHub Actions
-# runner base. claudeflow pushes this file and nft-nofib beside it into the
+# Makes a fresh Sprites 2 sprite (created with --init systemd) a base for
+# claudeflow: a GitHub Actions runner base, or with SKIP_RUNNER=1 the base of a
+# repository's agent sandbox image. claudeflow pushes this file and nft-nofib beside it into the
 # sprite and runs it as root; every runner the repository's jobs get is a fork
 # of the checkpoint taken afterwards.
 set -euxo pipefail
@@ -35,6 +36,14 @@ curl -fsSL -o /usr/local/bin/docker-compose "https://github.com/docker/compose/r
 chmod +x /usr/local/bin/docker-compose
 # Scripts that say `docker` get podman.
 ln -sf /usr/bin/podman /usr/local/bin/docker
+
+# Everything from here on is the GitHub Actions runner, which an agent
+# sandbox's base does not need.
+if [ -n "${SKIP_RUNNER:-}" ]; then
+  podman --version
+  docker-compose version
+  exit 0
+fi
 
 # The runner runs as root, so a job's podman is rootful: rootless podman fails
 # on Sprites, where pasta cannot create its tap device.

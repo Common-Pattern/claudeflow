@@ -19,7 +19,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -27,6 +26,7 @@ import (
 
 	"github.com/Common-Pattern/claudeflow/internal/config"
 	"github.com/Common-Pattern/claudeflow/internal/git"
+	"github.com/Common-Pattern/claudeflow/internal/sprites"
 )
 
 // Timings. Poll is how often queued jobs are looked for; Claim is how long
@@ -85,20 +85,12 @@ func (p *Pool) logf(format string, args ...any) {
 	}
 }
 
-var unsafeName = regexp.MustCompile(`[^a-z0-9]+`)
-
 // name is the repository's name, as the runner names its work directory.
 func (p *Pool) name() string { _, n, _ := strings.Cut(p.Repo, "/"); return n }
 
 // prefix starts the name of every sprite this repository's claudeflow makes,
 // and nothing else's: cf-<owner>-<name>.
-func (p *Pool) prefix() string {
-	s := strings.Trim(unsafeName.ReplaceAllString(strings.ToLower(p.Repo), "-"), "-")
-	if len(s) > 40 {
-		s = s[:40]
-	}
-	return "cf-" + s
-}
+func (p *Pool) prefix() string { return sprites.Prefix(p.Repo) }
 
 func (p *Pool) jobPrefix() string { return p.prefix() + "-job-" }
 
@@ -280,6 +272,11 @@ func (p *Pool) run(ctx context.Context, r *runner, src Image) {
 		}
 	}
 	hold()
+	// And stop it idling out at all: holds last an hour at most, and one
+	// that fails to renew would stop the sprite under its job.
+	if err := p.client().NoAutoIdle(ctx, r.name); err != nil {
+		p.logf("actions: %s: %v; relying on keep-awake", r.name, err)
+	}
 	jit, err := p.jitConfig(ctx, r.name)
 	if err != nil {
 		p.logf("actions: %s: %v", r.name, err)

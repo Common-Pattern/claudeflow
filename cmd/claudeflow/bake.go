@@ -116,3 +116,40 @@ func refreshBake(ctx context.Context, cfg config.Config, st *state.Store) {
 		}
 	}
 }
+
+// runSprites is `claudeflow sprites [build]`: report the sprite image runs
+// fork, or build a new one now.
+func runSprites(ctx context.Context, cfg config.Config, st *state.Store, args []string) error {
+	if cfg.Sandbox.Kind != config.SandboxSprites {
+		return errors.New("this project's runs are not on sprites: sandbox.kind is " + cfg.Sandbox.Kind)
+	}
+	sb, ok := engine(cfg, st).Sandbox.(tick.SpritesSandbox)
+	if !ok {
+		return errors.New("no sprites sandbox")
+	}
+	switch {
+	case len(args) == 0:
+		img, ok := sb.Image()
+		if !ok {
+			fmt.Println("no sprite image yet; serve builds one, or run claudeflow sprites build")
+		} else {
+			fmt.Printf("%s@%s, built %s ago from %.12s in %s\n", img.Sprite, img.Checkpoint,
+				time.Since(img.At).Truncate(time.Minute), img.Commit, img.Took.Truncate(time.Second))
+		}
+		if due, why, err := sb.ImageDue(ctx); err != nil {
+			return err
+		} else if due {
+			fmt.Println("due: " + why)
+		}
+		return nil
+	case len(args) == 1 && args[0] == "build":
+		img, err := sb.BuildImage(ctx)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("built %s@%s in %s\n", img.Sprite, img.Checkpoint, img.Took.Truncate(time.Second))
+		return nil
+	default:
+		return errors.New("usage: claudeflow sprites [build]")
+	}
+}

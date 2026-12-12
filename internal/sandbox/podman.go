@@ -33,9 +33,10 @@ type Podman struct {
 	// Self is the claudeflow binary on the host. It is mounted at the same
 	// path inside, and is the container's command.
 	Self string
-	// Volumes are extra "host:container[:ro]" bind mounts. Only tests set
-	// them, because their remotes are paths on the host: nothing a project
-	// configures reaches a run except through its image.
+	// Volumes are extra "host:container[:ro]" bind mounts: in tests, whose
+	// remotes are paths on the host, and on a sprite, for what the sprite
+	// image provides. Nothing a project configures reaches a run except
+	// through its image.
 	Volumes []string
 }
 

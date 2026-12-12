@@ -322,7 +322,7 @@ type Paths struct {
 // run's leftovers cannot reach the next run, because the next run is a new
 // container.
 type Sandbox struct {
-	// Kind is SandboxLocal or SandboxContainer.
+	// Kind is SandboxLocal, SandboxContainer or SandboxSprites.
 	Kind string `yaml:"kind"`
 	// Image is the image every run's container starts from. It must carry git,
 	// podman with a compose provider, and the agent CLI; sandbox/Containerfile
@@ -347,6 +347,13 @@ type Sandbox struct {
 	Remote string `yaml:"remote"`
 	// Bake keeps an image of the project ready to start runs from.
 	Bake Bake `yaml:"bake"`
+	// Sprites says which Fly Sprites runs happen on, for SandboxSprites.
+	Sprites Sprites `yaml:"sprites"`
+	// Containerfile builds Image, at a path in the repository, for
+	// SandboxSprites: there is no host to build it on, so each repository's
+	// sprite image builds it from the integration branch, FROM claudeflow's
+	// own sandbox image. Empty means Image is that image.
+	Containerfile string `yaml:"containerfile"`
 }
 
 // Bake keeps a baked image: Image with the integration branch checked out
@@ -508,6 +515,9 @@ type ActionsBake struct {
 const (
 	SandboxLocal     = "local"
 	SandboxContainer = "container"
+	// SandboxSprites runs every run's container on a Fly Sprite of its own,
+	// forked from the repository's sprite image and destroyed afterwards.
+	SandboxSprites = "sprites"
 )
 
 // Containerised reports whether runs happen in containers.
@@ -615,7 +625,7 @@ func Default() Config {
 		Slots:   Slots{Min: 1, Max: 4},
 		Compose: Compose{ProjectPrefix: "cf", ReadyTimeout: 5 * time.Minute},
 		Agent:   Agent{Command: "claude", Model: "opus"},
-		Sandbox: Sandbox{Kind: SandboxLocal, Bin: "podman", Bake: Bake{Every: 24 * time.Hour}},
+		Sandbox: Sandbox{Kind: SandboxLocal, Bin: "podman", Bake: Bake{Every: 24 * time.Hour}, Sprites: Sprites{CPUs: 8, RAM: 16}},
 		Data:    Data{MaxAge: 24 * time.Hour},
 		Actions: Actions{
 			Labels:  []string{"self-hosted", "Linux", "X64"},
@@ -784,8 +794,21 @@ func (c Config) Validate() error {
 			return fmt.Errorf("%w: sandbox.bake.every must not be negative; 0 turns baking off", ErrInvalid)
 		}
 
+	case SandboxSprites:
+		if c.Sandbox.Image == "" {
+			return fmt.Errorf("%w: sandbox.image is required: the image every run's container starts from", ErrInvalid)
+		}
+		if c.Sandbox.Sprites.Org == "" {
+			return fmt.Errorf("%w: sandbox.sprites.org is required: the Fly organization runs happen in", ErrInvalid)
+		}
+		if c.Sandbox.Sprites.CPUs <= 0 || c.Sandbox.Sprites.RAM <= 0 {
+			return fmt.Errorf("%w: sandbox.sprites.cpus and sandbox.sprites.ramGB must be positive", ErrInvalid)
+		}
+		if f := c.Sandbox.Containerfile; f != "" && (filepath.IsAbs(f) || strings.HasPrefix(filepath.Clean(f), "..")) {
+			return fmt.Errorf("%w: sandbox.containerfile must be a path inside the repository, not %q", ErrInvalid, f)
+		}
 	default:
-		return fmt.Errorf("%w: sandbox.kind must be %q or %q, not %q", ErrInvalid, SandboxLocal, SandboxContainer, c.Sandbox.Kind)
+		return fmt.Errorf("%w: sandbox.kind must be %q, %q or %q, not %q", ErrInvalid, SandboxLocal, SandboxContainer, SandboxSprites, c.Sandbox.Kind)
 	}
 	if c.Data.Enabled() {
 		if c.Data.Dir == "" || c.Data.Script == "" {

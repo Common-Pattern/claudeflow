@@ -3,12 +3,14 @@ package actions
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/Common-Pattern/claudeflow/internal/sprites"
 )
 
 // command runs name with args, feeding it stdin, and returns its standard
@@ -40,76 +42,34 @@ func lastLine(s string) string {
 	return strings.TrimSpace(lines[len(lines)-1])
 }
 
-// FlyBin resolves the flyctl binary: the configured one, fly on PATH, or
-// where Fly's installer puts it.
-func FlyBin(configured string) string {
-	if configured != "" {
-		if strings.HasPrefix(configured, "~/") {
-			if home, err := os.UserHomeDir(); err == nil {
-				return filepath.Join(home, configured[2:])
-			}
-		}
-		return configured
+// client is the repository's flyctl client.
+func (p *Pool) client() sprites.Client {
+	bin := p.Fly
+	if bin == "" {
+		bin = sprites.FlyBin(p.Cfg.Sprites.Fly)
 	}
-	if p, err := exec.LookPath("fly"); err == nil {
-		return p
-	}
-	if home, err := os.UserHomeDir(); err == nil {
-		p := filepath.Join(home, ".fly", "bin", "fly")
-		if _, err := os.Stat(p); err == nil {
-			return p
-		}
-	}
-	return "fly"
+	return sprites.Client{Bin: bin, Org: p.Cfg.Sprites.Org}
 }
 
-// fly runs `fly sprites <sub> -o <org> args...`. The organization goes right
-// after the subcommand: after exec's `--` it would be part of the command.
+// fly runs `fly sprites <sub> -o <org> args...`.
 func (p *Pool) fly(ctx context.Context, stdin []byte, sub string, args ...string) (string, error) {
-	full := append([]string{"sprites", sub, "-o", p.Cfg.Sprites.Org}, args...)
-	return command(ctx, stdin, []string{"FLY_NO_PROMPT=1"}, p.flyBin(), full...)
-}
-
-func (p *Pool) flyBin() string {
-	if p.Fly != "" {
-		return p.Fly
+	var r io.Reader
+	if stdin != nil {
+		r = bytes.NewReader(stdin)
 	}
-	return FlyBin(p.Cfg.Sprites.Fly)
+	return p.client().Run(ctx, r, sub, args...)
 }
 
 // sprites lists the organization's sprites whose names start with prefix.
 func (p *Pool) sprites(ctx context.Context, prefix string) ([]string, error) {
-	out, err := p.fly(ctx, nil, "list", "-q", "--prefix", prefix)
-	if err != nil {
-		return nil, err
-	}
-	var names []string
-	for _, l := range strings.Split(out, "\n") {
-		if l = strings.TrimSpace(l); strings.HasPrefix(l, prefix) {
-			names = append(names, l)
-		}
-	}
-	return names, nil
+	return p.client().List(ctx, prefix)
 }
 
-func (p *Pool) destroy(ctx context.Context, name string) error {
-	_, err := p.fly(ctx, nil, "destroy", name, "-y")
-	return err
-}
+func (p *Pool) destroy(ctx context.Context, name string) error { return p.client().Destroy(ctx, name) }
 
 // checkpoint takes a checkpoint of a sprite and returns its id.
 func (p *Pool) checkpoint(ctx context.Context, name, comment string) (string, error) {
-	out, err := p.fly(ctx, nil, "checkpoint", "create", "-s", name, "--comment", comment, "--json")
-	if err != nil {
-		return "", err
-	}
-	var cp struct {
-		Checkpoint string `json:"checkpoint"`
-	}
-	if err := json.Unmarshal([]byte(out), &cp); err != nil || cp.Checkpoint == "" {
-		return "", fmt.Errorf("checkpoint of %s: unexpected reply %q", name, strings.TrimSpace(out))
-	}
-	return cp.Checkpoint, nil
+	return p.client().Checkpoint(ctx, name, comment)
 }
 
 func (p *Pool) gh(ctx context.Context, args ...string) (string, error) {

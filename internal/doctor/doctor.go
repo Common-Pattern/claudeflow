@@ -177,6 +177,9 @@ func Run(ctx context.Context, o Options) Report {
 		if o.Cfg.Sandbox.Containerised() {
 			r = append(r, checkSandboxImage(ctx, o), checkSandboxCredentials(o))
 		}
+		if o.Cfg.Sandbox.Kind == config.SandboxSprites {
+			r = append(r, checkSandboxSprites(ctx, o), checkSpritesCredentials(o))
+		}
 		if o.Cfg.Actions.Enabled() {
 			r = append(r, checkActions(ctx, o))
 		}

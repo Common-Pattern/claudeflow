@@ -446,7 +446,8 @@ paths:
 # Where runs happen. "local" (the default) runs every agent on this host with
 # your own access. "container" gives every run a fresh container: its own clone,
 # its own stack on a podman nested inside it, and the agent. See "Running every
-# run in a clean sandbox".
+# run in a clean sandbox". "sprites" runs that same container on a Fly Sprite
+# of its own; see "Running every run on a sprite".
 sandbox:
   kind: local
   # image: localhost/claudeflow-sandbox
@@ -700,6 +701,59 @@ command line or a file, and the CLI uses it in preference to the shared login.
 - Landing works from a checkout of its own under `paths.worktrees`, reset to
   the pushed branch each time; no agent runs in it.
 
+### Running every run on a sprite
+
+`sandbox.kind: sprites` runs the container sandbox's container, unchanged, on
+a **Fly Sprite** of its own instead of on this host. Each run's sprite is
+forked from the repository's sprite image when the run starts and destroyed
+when it is reaped, so a run has a whole machine, and nothing it does reaches
+this host or another run. The host keeps the run's record, transcript and
+inbox, and does everything else as before: dispatch, reaping, landing.
+
+```yaml
+sandbox:
+  kind: sprites
+  image: localhost/myproject-sandbox
+  containerfile: claudeflow/Containerfile   # builds image, FROM localhost/claudeflow-sandbox
+  env: [CLAUDE_CODE_OAUTH_TOKEN]            # required in practice: see below
+  sprites:
+    org: my-fly-org        # a Fly organization with Sprites
+    cpus: 16               # each run's sprite; the default is 8
+    ramGB: 32              # the default is 16
+    # fly: ~/.fly/bin/fly  # flyctl; found on PATH or in ~/.fly/bin otherwise
+```
+
+**The sprite image.** `serve` keeps one per repository, `cf-<owner>-<name>-image-…`:
+a fresh sprite with podman, claudeflow's sandbox image, `sandbox.image` built
+from `sandbox.containerfile` as the integration branch has it (its directory is
+the build context), and this host's build of the agent CLI, checkpointed. It
+is rebuilt when any of those changes, checked every ten minutes, and the
+previous one is destroyed once the new one is recorded. Building one takes a
+few minutes; `claudeflow sprites build` does it in the foreground, and the
+first run builds it if nothing has.
+
+**Credentials.** A sprite has none of this host's files, so it does not share
+the host's Claude login: list a credential in `sandbox.env` and give it to
+`serve` — for example `claude setup-token`, then an `EnvironmentFile=` in the
+unit holding `CLAUDE_CODE_OAUTH_TOKEN`. That and `gh`'s token reach the
+container by name, over the stdin of the command that starts it, never in a
+command line. flyctl runs as the operator's own login.
+
+**What a run sees.** The same as in a container on this host, with
+`localhost` service addresses inside the sprite. The transcript is pulled, and
+comments are pushed, each time the supervisor checks on the run, and once more
+at teardown. The stack's images are pulled by each run, since every sprite is
+new; at sprite network speeds that is seconds. Baking (`sandbox.bake`) is for
+the container sandbox only.
+
+**What is lost.** Service ports are not published to this host, so a run's
+stack cannot be browsed over the tailnet, and the agent's own history stays on
+the sprite rather than in this host's `~/.claude`.
+
+**Housekeeping.** Sprites named for this repository that no run record and no
+image record names are destroyed, so a crash cannot leave one billing. Another
+repository's sprites are never touched.
+
 ### Starting runs from a baked image
 
 Without help, every sandboxed run clones the repository and installs every
@@ -874,6 +928,7 @@ actions:
 | `claudeflow land <pr>` | merge a green pull request and sync the checkout. Normally done for you |
 | `claudeflow housekeep` | reclaim worktrees whose branch is merged. `--dry-run` to look first |
 | `claudeflow data [prepare]` | show the generation of prepared data runs are given, or prepare a new one now |
+| `claudeflow sprites [build]` | show the sprite image runs fork and whether a new one is due, or build one now. See [Running every run on a sprite](#running-every-run-on-a-sprite) |
 | `claudeflow bake [now]` | show the baked image sandboxed runs start from and whether a bake is due, or bake one now |
 | `claudeflow actions [serve \| base \| bake]` | show the repository's Actions runners; run its jobs and nothing else; or build its runner base or bake now. See [Running the repository's Actions jobs](#running-the-repositorys-actions-jobs) |
 | `claudeflow labels` | create or update the seven labels in the repository. Run once per repo |

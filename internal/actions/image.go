@@ -3,7 +3,6 @@ package actions
 import (
 	"context"
 	"crypto/sha256"
-	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -15,16 +14,7 @@ import (
 	"time"
 
 	"github.com/Common-Pattern/claudeflow/internal/git"
-)
-
-// The runner base's setup, run as root in a fresh sprite. A change to either
-// file changes the base's key, so a claudeflow that ships a new one rebuilds
-// the base the next time it serves.
-var (
-	//go:embed sprite/setup.sh
-	setupScript []byte
-	//go:embed sprite/nft-nofib
-	nftNoFib []byte
+	"github.com/Common-Pattern/claudeflow/internal/sprites"
 )
 
 // Image is a sprite checkpoint that runners fork from: the repository's
@@ -83,7 +73,7 @@ func hash(parts ...string) string {
 
 // baseKey is what the runner base is made from.
 func (p *Pool) baseKey() string {
-	return hash(string(setupScript), string(nftNoFib), p.Cfg.Sprites.Org,
+	return hash(string(sprites.SetupScript), string(sprites.NftNoFib), p.Cfg.Sprites.Org,
 		fmt.Sprint(p.Cfg.Sprites.CPUs), fmt.Sprint(p.Cfg.Sprites.RAM))
 }
 
@@ -159,31 +149,16 @@ func (p *Pool) BuildBase(ctx context.Context) (Image, error) {
 			_ = p.destroy(context.WithoutCancel(ctx), name)
 		}
 	}()
-	if _, err := p.fly(ctx, nil, "create", name, "--init", "systemd", "--skip-console",
-		"--max-cpus", fmt.Sprint(p.Cfg.Sprites.CPUs), "--max-ram-gb", fmt.Sprint(p.Cfg.Sprites.RAM)); err != nil {
+	c := p.client()
+	if err := c.Create(ctx, name, p.Cfg.Sprites.CPUs, p.Cfg.Sprites.RAM); err != nil {
 		return Image{}, err
 	}
-	_, _ = p.fly(ctx, nil, "keep-awake", name, "--for", "1h")
-	dir, err := os.MkdirTemp("", "claudeflow-base-")
-	if err != nil {
-		return Image{}, err
-	}
-	defer os.RemoveAll(dir)
-	for file, body := range map[string][]byte{"setup.sh": setupScript, "nft-nofib": nftNoFib} {
-		local := filepath.Join(dir, file)
-		if err := os.WriteFile(local, body, 0o755); err != nil {
-			return Image{}, err
-		}
-		if _, err := p.fly(ctx, nil, "file", "push", "-p", "-s", name, local, "/var/tmp/sprite-base/"+file); err != nil {
-			return Image{}, err
-		}
-	}
-	out, err := p.fly(ctx, nil, "exec", "-s", name, "--", "sudo", "bash", "-c", "bash /var/tmp/sprite-base/setup.sh 2>&1")
+	_ = c.KeepAwake(ctx, name, "1h")
+	out, err := c.Setup(ctx, name, false)
 	p.writeLog("base.log", out)
 	if err != nil {
 		return Image{}, fmt.Errorf("setting up %s: %w (see %s)", name, err, filepath.Join(p.Dir, "base.log"))
 	}
-	_, _ = p.fly(ctx, nil, "exec", "-s", name, "--", "sudo", "rm", "-rf", "/var/tmp/sprite-base")
 	cp, err := p.checkpoint(ctx, name, "claudeflow runner base for "+p.Repo)
 	if err != nil {
 		return Image{}, err

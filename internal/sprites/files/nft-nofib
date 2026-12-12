@@ -4,20 +4,32 @@
 # netavark marks traffic to the host's own addresses for port forwarding with
 # `fib daddr type local`, which this kernel can't evaluate, so every container with a
 # published port failed to start. This passes everything through to the real nft
-# (diverted to /usr/sbin/nft.real), except that in a JSON ruleset on stdin it replaces
+# (diverted to /usr/sbin/nft.real on a sprite; /usr/bin/nft in a container
+# image that mounts this wrapper earlier on PATH), except that in a JSON ruleset on stdin it replaces
 # that match with `ip daddr { <this host's IPv4 addresses> }`, which is what it means here.
 import json, os, subprocess, sys
 
-REAL = "/usr/sbin/nft.real"
+# Where the real nft is: diverted beside this wrapper on a sprite, or left in
+# place in a container image that mounts this wrapper earlier on PATH.
+REAL = "/usr/sbin/nft.real" if os.path.exists("/usr/sbin/nft.real") else "/usr/bin/nft"
 FIB_LOCAL = {"match": {"left": {"fib": {"result": "type", "flags": ["daddr"]}}, "right": "local", "op": "=="}}
 
 def local_addrs():
-    out = subprocess.run(["ip", "-4", "-o", "addr", "show"], capture_output=True, text=True).stdout
+    # The kernel's own list of local IPv4 addresses, which needs no `ip`
+    # command: container images often have none.
     addrs = [{"prefix": {"addr": "127.0.0.0", "len": 8}}]
-    for line in out.splitlines():
-        a = line.split()[3].split("/")[0]
-        if not a.startswith("127."):
-            addrs.append(a)
+    seen, prev = set(), None
+    try:
+        lines = open("/proc/net/fib_trie").read().splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        line = line.strip()
+        if line.startswith("|--"):
+            prev = line[3:].strip()
+        elif line == "/32 host LOCAL" and prev and not prev.startswith("127.") and prev not in seen:
+            seen.add(prev)
+            addrs.append(prev)
     return addrs
 
 def rewrite(node, repl):
