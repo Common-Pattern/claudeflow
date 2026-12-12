@@ -43,6 +43,7 @@ type Config struct {
 	Paths    Paths    `yaml:"paths"`
 	Sandbox  Sandbox  `yaml:"sandbox"`
 	Data     Data     `yaml:"data"`
+	Actions  Actions  `yaml:"actions"`
 
 	// Transcripts optionally serves run logs over HTTP, so that a comment can
 	// link to one instead of naming a path on a machine the reader is not on.
@@ -422,6 +423,81 @@ type Data struct {
 // Enabled reports whether runs are given prepared data.
 func (d Data) Enabled() bool { return d.Script != "" || d.Dir != "" }
 
+// Actions runs the repository's own GitHub Actions jobs on runners that
+// claudeflow starts for them, one fresh runner per job.
+//
+// It is per repository, like everything else here: the runners are registered
+// on this repository alone, through gh's own login, so they take this
+// repository's jobs and no other's, and the machines they run on are this
+// repository's own. A workflow says only `runs-on: self-hosted`; which machine
+// that is, and what is already installed on it, is decided here and never in
+// the workflow.
+type Actions struct {
+	// Runner is where jobs run: ActionsSprites, or empty for nowhere, in
+	// which case claudeflow leaves the repository's jobs alone.
+	Runner string `yaml:"runner"`
+	// Labels are what each runner registers with. A queued job is taken only
+	// when every label it asks for is among these.
+	Labels []string `yaml:"labels"`
+	// Max is how many runners may be live at once.
+	Max int `yaml:"max"`
+	// Parallelism, when set, reaches every job as CI_PARALLELISM, for the
+	// project's own scripts to size their concurrency by. It belongs here
+	// rather than in the workflow because the right number is a property of
+	// the machine the job lands on.
+	Parallelism int `yaml:"parallelism"`
+	// Idle is how long a runner may wait for a job before it is retired:
+	// another runner took the job it was started for.
+	Idle time.Duration `yaml:"idle"`
+	// Sprites says which Fly Sprites to run on.
+	Sprites Sprites `yaml:"sprites"`
+	// Bake keeps a runner image with the project's dependencies in place.
+	Bake ActionsBake `yaml:"bake"`
+}
+
+// Runners for Actions.
+const (
+	// ActionsSprites runs every job on a fresh Fly Sprite, forked from a
+	// checkpoint of the repository's own runner base, or of its bake.
+	ActionsSprites = "sprites"
+)
+
+// Enabled reports whether claudeflow runs the repository's Actions jobs.
+func (a Actions) Enabled() bool { return a.Runner != "" }
+
+// Sprites names the Fly organization runners are made in, and their size.
+type Sprites struct {
+	// Org is the Fly organization. It must issue Sprites 2: Sprites 1 cannot
+	// exec into a container running as another user, which Compose
+	// healthchecks need.
+	Org string `yaml:"org"`
+	// CPUs and RAM (in GB) are each runner's ceiling. Sprites bill for what
+	// is used, so a high ceiling costs nothing by itself.
+	CPUs int `yaml:"cpus"`
+	RAM  int `yaml:"ramGB"`
+	// Fly is the flyctl binary. Empty means fly on PATH, or ~/.fly/bin/fly.
+	Fly string `yaml:"fly"`
+}
+
+// ActionsBake keeps a checkpoint of the runner base with the integration
+// branch's dependencies installed, for jobs to fork from.
+//
+// Only the integration branch is ever baked, never a pull request's code:
+// everything a bake leaves behind is shared by every later job.
+type ActionsBake struct {
+	// Script is the shell script, at a path in the repository, that installs
+	// what jobs need. It runs as root in a fresh runner, in $SRC, the
+	// integration branch where actions/checkout will put it, with
+	// $RUNNER_WORKSPACE the runner's workspace for the repository. Empty
+	// means no bake: jobs fork the base as it is.
+	Script string `yaml:"script"`
+	// Every is the longest a bake is kept.
+	Every time.Duration `yaml:"every"`
+	// Watch lists git pathspecs whose change on the integration branch
+	// rebakes ahead of Every. The script itself is always watched.
+	Watch []string `yaml:"watch"`
+}
+
 // Sandbox kinds.
 const (
 	SandboxLocal     = "local"
@@ -535,7 +611,14 @@ func Default() Config {
 		Agent:   Agent{Command: "claude", Model: "opus"},
 		Sandbox: Sandbox{Kind: SandboxLocal, Bin: "podman", Bake: Bake{Every: 24 * time.Hour}},
 		Data:    Data{MaxAge: 24 * time.Hour},
-		Merge:   MergeAuto,
+		Actions: Actions{
+			Labels:  []string{"self-hosted", "Linux", "X64"},
+			Max:     4,
+			Idle:    5 * time.Minute,
+			Sprites: Sprites{CPUs: 8, RAM: 16},
+			Bake:    ActionsBake{Every: 7 * 24 * time.Hour},
+		},
+		Merge: MergeAuto,
 	}
 }
 
@@ -706,6 +789,9 @@ func (c Config) Validate() error {
 			return fmt.Errorf("%w: data.maxAge must be positive", ErrInvalid)
 		}
 	}
+	if err := c.Actions.validate(); err != nil {
+		return err
+	}
 	if c.Transcripts.Enabled() {
 		if c.Transcripts.Host == "" {
 			return fmt.Errorf("%w: transcripts.host is required — an empty host binds every interface, "+
@@ -723,6 +809,51 @@ func (c Config) Validate() error {
 		// tool does not hold, which is the failure strict parsing exists to
 		// prevent and which an unset port would otherwise reintroduce.
 		return fmt.Errorf("%w: transcripts.host and transcripts.allow have no effect without transcripts.port", ErrInvalid)
+	}
+	return nil
+}
+
+func (a Actions) validate() error {
+	switch a.Runner {
+	case "":
+		return nil
+	case ActionsSprites:
+	default:
+		return fmt.Errorf("%w: actions.runner must be %q, or left out, not %q", ErrInvalid, ActionsSprites, a.Runner)
+	}
+	if a.Sprites.Org == "" {
+		return fmt.Errorf("%w: actions.sprites.org is required: the Fly organization runners are made in", ErrInvalid)
+	}
+	if a.Sprites.CPUs <= 0 || a.Sprites.RAM <= 0 {
+		return fmt.Errorf("%w: actions.sprites.cpus and actions.sprites.ramGB must be positive", ErrInvalid)
+	}
+	if a.Max <= 0 {
+		return fmt.Errorf("%w: actions.max must be positive", ErrInvalid)
+	}
+	if a.Parallelism < 0 {
+		return fmt.Errorf("%w: actions.parallelism must not be negative; 0 leaves CI_PARALLELISM unset", ErrInvalid)
+	}
+	if a.Idle <= 0 {
+		return fmt.Errorf("%w: actions.idle must be positive", ErrInvalid)
+	}
+	selfHosted := false
+	for _, l := range a.Labels {
+		if strings.EqualFold(l, "self-hosted") {
+			selfHosted = true
+		}
+	}
+	if !selfHosted {
+		return fmt.Errorf("%w: actions.labels must include self-hosted, which every self-hosted runner carries", ErrInvalid)
+	}
+	if s := a.Bake.Script; s != "" {
+		if filepath.IsAbs(s) || strings.HasPrefix(filepath.Clean(s), "..") {
+			return fmt.Errorf("%w: actions.bake.script must be a path inside the repository, not %q", ErrInvalid, s)
+		}
+		if a.Bake.Every <= 0 {
+			return fmt.Errorf("%w: actions.bake.every must be positive", ErrInvalid)
+		}
+	} else if len(a.Bake.Watch) > 0 {
+		return fmt.Errorf("%w: actions.bake.watch has no effect without actions.bake.script", ErrInvalid)
 	}
 	return nil
 }

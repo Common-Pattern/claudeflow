@@ -11,6 +11,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/Common-Pattern/claudeflow/internal/actions"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -59,6 +60,9 @@ Commands:
   housekeep      reclaim landed worktrees now
   data [prepare] show the prepared data runs are given, or prepare it now
   bake [now]     show the image runs start from, or bake a new one now
+  actions [serve | base | bake]
+                 show this repository's Actions runners; run its jobs and
+                 nothing else; or build its runner base or bake now
   init           write a starter claudeflow.yaml in this directory
   doctor         check dependencies, authentication and configuration
   labels         create or update the labels in the repository
@@ -174,6 +178,8 @@ func run() error {
 		return runData(ctx, cfg, st, rest)
 	case "bake":
 		return runBake(ctx, cfg, st, rest)
+	case "actions":
+		return runActions(ctx, cfg, cfgSrc, rest)
 	case "labels":
 		return ensureLabels(ctx, cfg)
 	default:
@@ -297,6 +303,9 @@ func serve(ctx context.Context, cfg config.Config, src configSource, st *state.S
 	if cfg.Sandbox.Baking() {
 		go refreshBake(ctx, cfg, st)
 	}
+	if cfg.Actions.Enabled() {
+		go actions.New(cfg, logf).Serve(ctx)
+	}
 	gh := forge.NewGH(cfg.Repo)
 	var etag string
 	waker := tick.Waker{
@@ -406,6 +415,11 @@ func status(ctx context.Context, cfg config.Config, st *state.Store) error {
 	}
 	if cfg.Sandbox.Baking() {
 		fmt.Println(bakeSummary(ctx, baker(cfg, st), now))
+	}
+	if cfg.Actions.Enabled() {
+		for _, l := range actions.New(cfg, logf).Summary(ctx, now) {
+			fmt.Printf("actions: %s\n", l)
+		}
 	}
 
 	switch err := tick.DispatchBlocked(st, now); {

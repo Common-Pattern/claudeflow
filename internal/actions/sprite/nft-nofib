@@ -1,0 +1,44 @@
+#!/usr/bin/python3
+# nft, for a kernel without the nft `fib` expression (Fly Sprites).
+#
+# netavark marks traffic to the host's own addresses for port forwarding with
+# `fib daddr type local`, which this kernel can't evaluate, so every container with a
+# published port failed to start. This passes everything through to the real nft
+# (diverted to /usr/sbin/nft.real), except that in a JSON ruleset on stdin it replaces
+# that match with `ip daddr { <this host's IPv4 addresses> }`, which is what it means here.
+import json, os, subprocess, sys
+
+REAL = "/usr/sbin/nft.real"
+FIB_LOCAL = {"match": {"left": {"fib": {"result": "type", "flags": ["daddr"]}}, "right": "local", "op": "=="}}
+
+def local_addrs():
+    out = subprocess.run(["ip", "-4", "-o", "addr", "show"], capture_output=True, text=True).stdout
+    addrs = [{"prefix": {"addr": "127.0.0.0", "len": 8}}]
+    for line in out.splitlines():
+        a = line.split()[3].split("/")[0]
+        if not a.startswith("127."):
+            addrs.append(a)
+    return addrs
+
+def rewrite(node, repl):
+    if node == FIB_LOCAL:
+        return repl
+    if isinstance(node, dict):
+        return {k: rewrite(v, repl) for k, v in node.items()}
+    if isinstance(node, list):
+        return [rewrite(v, repl) for v in node]
+    return node
+
+args = sys.argv[1:]
+if "-j" in args and args[-2:] == ["-f", "-"]:
+    data = sys.stdin.read()
+    try:
+        doc = json.loads(data)
+        if "fib" in data:
+            repl = {"match": {"left": {"payload": {"protocol": "ip", "field": "daddr"}},
+                              "right": {"set": local_addrs()}, "op": "=="}}
+            data = json.dumps(rewrite(doc, repl))
+    except ValueError:
+        pass
+    sys.exit(subprocess.run([REAL] + args, input=data, text=True).returncode)
+os.execv(REAL, [REAL] + args)

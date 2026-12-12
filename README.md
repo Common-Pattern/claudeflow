@@ -769,6 +769,81 @@ about 2 GB, and the previous bake is removed once no run uses it. The bake runs 
 run does, so the image is used exactly as built: the first run on a new bake
 starts in seconds.
 
+## Running the repository's Actions jobs
+
+claudeflow can also run the repository's own GitHub Actions jobs, on **Fly
+Sprites**: one fresh sprite per job, destroyed when the job ends. It is off
+unless `actions.runner` is set.
+
+```yaml
+actions:
+  runner: sprites
+  parallelism: 8          # optional; reaches every job as CI_PARALLELISM
+  max: 4                  # runners live at once (the default)
+  sprites:
+    org: my-sprites-org   # a Fly organization that issues Sprites 2
+    cpus: 16              # each runner's ceiling; billed on use (default 8)
+    ramGB: 32             # (default 16)
+  bake:
+    script: ci/sprite-bake.sh   # optional; installs what jobs need
+    every: 168h                 # the default
+    watch: [pnpm-lock.yaml]     # rebake early when these change
+```
+
+**It is per repository.** The runners are registered on this repository
+alone, so they take its jobs and no other's. The sprites are named
+`cf-<owner>-<name>-…`, forked from this repository's own runner base or bake,
+and only this repository's claudeflow touches them. Two repositories served from
+one host share nothing but the Fly organization. Another repository that wants
+its jobs on sprites sets up its own claudeflow, and never borrows this one's.
+
+**A workflow says only `runs-on: self-hosted`.** Which machine that is and what
+is installed on it is decided here, never in the repository's workflows. A job
+is taken when every label it asks for is in `actions.labels` (by default
+`self-hosted`, `Linux`, `X64`), so `ubuntu-latest` jobs stay on GitHub's
+runners. A private repository is needed: GitHub does not offer public
+repositories' jobs to self-hosted runners unless told to.
+
+**Credentials stay on this host.** `serve` polls the repository's queued jobs
+through `gh`. For each job it forks a sprite and registers a single-use (JIT)
+runner through `gh`'s own login, which needs admin on the repository. It hands
+the runner configuration to the sprite through stdin and starts the runner. The
+sprite holds no other credential. A runner that has taken no job after
+`actions.idle` (5m) is retired, because another runner took the job it was
+started for. A sprite that `serve` lost track of, through a restart or crash,
+is destroyed once its job ends, never during it.
+
+**The runner base** is a sprite set up by the script shipped in claudeflow
+(`internal/actions/sprite/setup.sh`) and then checkpointed. It has podman, a
+compose provider, `docker` as podman, and the Actions runner, running as root.
+It also works around the Sprites 2 kernel, which has no nft `fib` expression,
+so that published ports work. `serve` builds it the first time and rebuilds it
+whenever the script, or the size in `actions.sprites`, changes. `doctor` checks
+that `fly` is installed and logged in to `actions.sprites.org`.
+
+**The bake** is a checkpoint of the base with the integration branch's
+dependencies already installed. `actions.bake.script` names a script in the
+repository. It runs as root in a fork of the base, in `$SRC`, which holds the
+integration branch where `actions/checkout` will put it, with
+`$RUNNER_WORKSPACE` the runner's workspace for the repository. Whatever it
+leaves outside `$SRC` is there for every job: a package store, pulled images, a
+build cache. Only the integration branch is ever baked, never a pull request's
+code, and the source is archived on this host and pushed in, so the bake never
+holds a token. A bake is due when there is none, when it is older than
+`bake.every`, when the base was rebuilt, or when the integration branch changes
+the script or a path in `bake.watch`. `serve` checks every ten minutes. Jobs
+fork the previous bake until the next one is ready.
+
+**Parallelism.** `actions.parallelism` reaches every job as `CI_PARALLELISM`,
+through the runner's environment, so the project's scripts can size their
+concurrency to the machine without the workflow naming a number. Measure it:
+it is the point past which more concurrency stops making the suite faster.
+
+`claudeflow actions` shows the base, the bake and the live runners.
+`claudeflow actions bake` and `claudeflow actions base` build one in the
+foreground. `claudeflow actions serve` runs the jobs and nothing else, for a
+repository whose issues claudeflow does not work.
+
 ## Commands
 
 **Early — this interface may change.**
@@ -787,6 +862,7 @@ starts in seconds.
 | `claudeflow housekeep` | reclaim worktrees whose branch is merged. `--dry-run` to look first |
 | `claudeflow data [prepare]` | show the generation of prepared data runs are given, or prepare a new one now |
 | `claudeflow bake [now]` | show the baked image sandboxed runs start from and whether a bake is due, or bake one now |
+| `claudeflow actions [serve \| base \| bake]` | show the repository's Actions runners; run its jobs and nothing else; or build its runner base or bake now. See [Running the repository's Actions jobs](#running-the-repositorys-actions-jobs) |
 | `claudeflow labels` | create or update the seven labels in the repository. Run once per repo |
 | `claudeflow version` | version, commit and build date |
 
