@@ -268,6 +268,18 @@ func (p *Pool) run(ctx context.Context, r *runner, src Image) {
 		p.logf("actions: %s: %v", r.name, err)
 		return
 	}
+	// A sprite stops after 30 seconds without activity, and neither the
+	// runner's long poll nor a running job counts. Hold it awake from the
+	// start, before anything runs in it, and renew the hold while it runs.
+	held := time.Time{}
+	hold := func() {
+		if _, err := p.fly(ctx, nil, "keep-awake", r.name, "--for", "20m"); err == nil {
+			held = time.Now()
+		} else {
+			p.logf("actions: %s: keep-awake: %v", r.name, err)
+		}
+	}
+	hold()
 	jit, err := p.jitConfig(ctx, r.name)
 	if err != nil {
 		p.logf("actions: %s: %v", r.name, err)
@@ -293,7 +305,6 @@ systemctl start actions-runner`, "_", par); err != nil {
 	p.setPhase(r, "waiting")
 	p.logf("actions: %s: runner started from %s", r.name, src.Ref())
 
-	var held time.Time
 	took := false
 	for {
 		select {
@@ -301,12 +312,8 @@ systemctl start actions-runner`, "_", par); err != nil {
 			return
 		case <-time.After(watchEvery):
 		}
-		// The runner's long poll to GitHub does not count as activity to
-		// Sprites; hold the sprite awake while it runs.
-		if time.Since(held) > 10*time.Minute {
-			if _, err := p.fly(ctx, nil, "keep-awake", r.name, "--for", "20m"); err == nil {
-				held = time.Now()
-			}
+		if time.Since(held) > 5*time.Minute {
+			hold()
 		}
 		out, err := p.fly(ctx, nil, "exec", "-s", r.name, "--", "sh", "-c",
 			`systemctl is-active actions-runner; sudo journalctl -u actions-runner -o cat | grep -c "Running job"`)
