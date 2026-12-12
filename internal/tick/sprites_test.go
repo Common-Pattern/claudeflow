@@ -1,9 +1,11 @@
 package tick
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -253,5 +255,27 @@ func TestSpritesTranscriptLoopPullsLiveRuns(t *testing.T) {
 		if hasCall([][]string{c}, "-s", "cf-owner-name-run-build-7-aa00") < 0 {
 			t.Errorf("fly asked about something other than the live run: %v", c)
 		}
+	}
+}
+
+// The data archive is whole: a file whose size is not a multiple of tar's
+// block reads back to the end.
+func TestTarDirIsComplete(t *testing.T) {
+	dir := t.TempDir()
+	body := strings.Repeat("x", 512*3+17)
+	_ = os.MkdirAll(filepath.Join(dir, "sub"), 0o755)
+	_ = os.WriteFile(filepath.Join(dir, "sub", "dump"), []byte(body), 0o644)
+	archive, err := tarDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	cmd := exec.Command("tar", "-xf", "-", "-C", out)
+	cmd.Stdin = bytes.NewReader(archive)
+	if msg, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("tar: %v: %s", err, msg)
+	}
+	if got, _ := os.ReadFile(filepath.Join(out, "sub", "dump")); string(got) != body {
+		t.Errorf("read back %d bytes, want %d", len(got), len(body))
 	}
 }

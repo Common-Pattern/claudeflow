@@ -725,7 +725,12 @@ func tarDir(dir string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return buf.Bytes(), tw.Close()
+	// Close first: it writes the last file's padding and the end of the
+	// archive, which buf.Bytes() taken before it would lack.
+	if err := tw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 func sha256Sum(s string) string {
