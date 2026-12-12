@@ -51,6 +51,9 @@ type SpritesSandbox struct {
 	// launching names sprites whose run is not recorded yet, so that tidying
 	// does not take them for orphans.
 	launching *sync.Map
+	// host looks after runs started in a container on this host, before the
+	// repository moved to sprites, until they end.
+	host Sandbox
 }
 
 // Paths on a run's sprite.
@@ -107,7 +110,23 @@ func newSpritesSandbox(e Engine, self string) SpritesSandbox {
 		self:      self,
 		dir:       filepath.Join(e.Store.Dir(), "sprites"),
 		launching: &sync.Map{},
+		host:      hostContainers(e, self),
 	}
+}
+
+// hostContainers is the container sandbox, for runs started on this host.
+func hostContainers(e Engine, self string) Sandbox {
+	c := e.Cfg.Sandbox
+	return containerSandbox{e: e, p: sandbox.Podman{
+		Bin: c.Bin, Image: c.Image, Prefix: "claudeflow-" + slug(e.Cfg.Repo),
+		Repo: e.Cfg.Repo, Pass: c.Env, Self: self,
+	}}
+}
+
+// onHost reports whether r was started in a container on this host rather
+// than on a sprite.
+func (s SpritesSandbox) onHost(r state.Run) bool {
+	return r.Sandbox != "" && !strings.HasPrefix(r.Sandbox, s.runPrefix())
 }
 
 func (s SpritesSandbox) prefix() string    { return sprites.Prefix(s.e.Cfg.Repo) }
@@ -496,6 +515,9 @@ func (s SpritesSandbox) Alive(r state.Run) bool {
 	if r.Sandbox == "" {
 		return false
 	}
+	if s.onHost(r) {
+		return s.host.Alive(r)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	s.sync(ctx, r)
@@ -569,6 +591,9 @@ func (s SpritesSandbox) Stop(r state.Run) error {
 	if r.Sandbox == "" {
 		return nil
 	}
+	if s.onHost(r) {
+		return s.host.Stop(r)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	_, err := s.c.Exec(ctx, nil, r.Sandbox, "sudo", "podman", "stop", "-t", "30", s.container(r))
@@ -583,6 +608,9 @@ func (s SpritesSandbox) Teardown(ctx context.Context, r state.Run) error {
 	if r.Sandbox == "" {
 		return nil
 	}
+	if s.onHost(r) {
+		return s.host.Teardown(ctx, r)
+	}
 	s.sync(ctx, r)
 	_ = os.Remove(s.specPath(r.ID()))
 	if err := s.c.Destroy(ctx, r.Sandbox); err != nil && !sprites.NotFound(err) {
@@ -591,9 +619,14 @@ func (s SpritesSandbox) Teardown(ctx context.Context, r state.Run) error {
 	return nil
 }
 
-// Busy is always false: every run has a machine of its own, so a slot is
-// only a number, and nothing else on a run's sprite can be using it.
-func (s SpritesSandbox) Busy(context.Context, int) (bool, error) { return false, nil }
+// Busy is false but for a run still in a container on this host: every
+// sprite run has a machine of its own, so a slot is only a number there.
+func (s SpritesSandbox) Busy(ctx context.Context, slot int) (bool, error) {
+	if busy, err := s.host.Busy(ctx, slot); err == nil && busy {
+		return true, nil
+	}
+	return false, nil
+}
 
 // tarDir archives a directory's contents.
 func tarDir(dir string) ([]byte, error) {

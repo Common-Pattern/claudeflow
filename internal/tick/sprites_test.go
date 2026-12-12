@@ -194,3 +194,25 @@ func TestSpritesTidyRemovesOnlyOrphans(t *testing.T) {
 		t.Errorf("destroyed %v, want %s", destroyed, want)
 	}
 }
+
+// A run started in a container on this host, before the repository moved to
+// sprites, is not looked for on a sprite.
+func TestSpritesLeavesHostContainerRunsToTheContainerSandbox(t *testing.T) {
+	s, dir := newSpritesTest(t)
+	f := newFakeSandbox()
+	s.host = f
+	r := state.Run{Kind: state.KindBuild, Ref: 9, Sandbox: "claudeflow-owner-name-build-9"}
+	f.alive[r.Sandbox] = true
+	if !s.Alive(r) {
+		t.Error("Alive = false for a live host container")
+	}
+	if err := s.Teardown(t.Context(), r); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.torn) != 1 {
+		t.Errorf("torn = %v, want the host container torn down", f.torn)
+	}
+	if calls := flyCalls(t, dir); len(calls) != 0 {
+		t.Errorf("fly was asked about a host container: %v", calls)
+	}
+}
