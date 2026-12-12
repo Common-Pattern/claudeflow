@@ -90,7 +90,7 @@ func TestSourceIsTheBranchWithTheRunsRemoteAndNothingOfTheHost(t *testing.T) {
 
 func TestContainerfileBakesAsRootAndRunsTheHookUnquoted(t *testing.T) {
 	b := Baker{Repo: "acme/app", Workdir: "/home/podman/work/app", Install: `pnpm install --frozen-lockfile && echo "done"`}
-	f := b.containerfile("sha256:base", "abc123")
+	f := b.Containerfile("sha256:base", "abc123")
 	for _, want := range []string{
 		"FROM sha256:base\nUSER root\n",
 		"COPY src/ /home/podman/work/app/\n",
@@ -103,7 +103,7 @@ func TestContainerfileBakesAsRootAndRunsTheHookUnquoted(t *testing.T) {
 		}
 	}
 	b.Install = ""
-	if f := b.containerfile("sha256:base", "abc"); strings.Contains(f, "RUN") {
+	if f := b.Containerfile("sha256:base", "abc"); strings.Contains(f, "RUN") {
 		t.Errorf("with no hook there is nothing to run:\n%s", f)
 	}
 }

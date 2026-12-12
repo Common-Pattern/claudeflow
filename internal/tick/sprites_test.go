@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -277,5 +278,40 @@ func TestTarDirIsComplete(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(filepath.Join(out, "sub", "dump")); string(got) != body {
 		t.Errorf("read back %d bytes, want %d", len(got), len(body))
+	}
+}
+
+// A run forked from a baked image starts from the bake, with slot 1's warm
+// image store, and is sent neither claudeflow nor data the image carries.
+func TestSpritesLaunchFromABakedImageSendsOnlyWhatChanged(t *testing.T) {
+	s, dir := newSpritesTest(t)
+	data := t.TempDir()
+	_ = os.WriteFile(filepath.Join(data, "dump"), []byte("rows"), 0o644)
+	raw, _ := json.Marshal(SpriteImage{Sprite: "cf-owner-name-image-ab12", Checkpoint: "v3", Key: "k",
+		Commit: "abc123", At: time.Now(), Baked: "localhost/claudeflow-owner-name-baked", Data: data, Self: fileID(s.self)})
+	if err := os.WriteFile(s.imagePath(), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := state.Run{Kind: state.KindBuild, Ref: 7, Slot: 3, Branch: "claude/7", Data: data,
+		Log: filepath.Join(s.e.Store.LogDir(), "build-7.log")}
+	got, err := s.Launch(t.Context(), Launch{Run: r, Command: "no-such-agent-cli", Timeout: time.Hour})
+	if err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+	calls := flyCalls(t, dir)
+	if hasCall(calls, "podman", "run", "localhost/claudeflow-owner-name-baked") < 0 {
+		t.Errorf("not started from the bake: %v", calls)
+	}
+	if !strings.Contains(fmt.Sprint(calls), "claudeflow-owner-name-store1:") {
+		t.Errorf("not given slot 1's warm store: %v", calls)
+	}
+	for _, c := range calls {
+		line := strings.Join(c, " ")
+		if strings.Contains(line, " "+s.self+" 755") || strings.Contains(line, "tar -xf") {
+			t.Errorf("sent what the image carries: %v", c)
+		}
+	}
+	if got.Sandbox == "" {
+		t.Error("no sprite recorded")
 	}
 }

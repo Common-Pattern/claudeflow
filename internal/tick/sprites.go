@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -25,6 +26,7 @@ import (
 
 	sandboximage "github.com/Common-Pattern/claudeflow/sandbox"
 
+	"github.com/Common-Pattern/claudeflow/internal/data"
 	"github.com/Common-Pattern/claudeflow/internal/git"
 	"github.com/Common-Pattern/claudeflow/internal/sandbox"
 	"github.com/Common-Pattern/claudeflow/internal/sprites"
@@ -73,6 +75,7 @@ const (
 // sprites that nothing needs, until ctx ends.
 func (s SpritesSandbox) Serve(ctx context.Context, every time.Duration) {
 	for {
+		_ = git.New(s.e.Cfg.Paths.Root).Fetch(ctx)
 		if due, why, err := s.ImageDue(ctx); err != nil {
 			s.e.logf("sprites: %v", err)
 		} else if due {
@@ -163,6 +166,36 @@ type SpriteImage struct {
 	Commit     string        `json:"commit"`
 	At         time.Time     `json:"at"`
 	Took       time.Duration `json:"took"`
+	// Baked is the image on the sprite with the integration branch at
+	// Commit checked out and the install hook run, and the stack's images
+	// pulled into slot 1's store. Empty when baking is off.
+	Baked string `json:"baked,omitempty"`
+	// Data is the generation of prepared data the image carries, at its
+	// host path.
+	Data string `json:"data,omitempty"`
+	// Self identifies the claudeflow binary the image carries.
+	Self string `json:"self,omitempty"`
+}
+
+// bakedSlot is the slot whose nested image store the sprite image fills with
+// the stack's images. Every run on a sprite uses it: each has its own copy.
+const bakedSlot = 1
+
+// baking reports whether the sprite image is baked.
+func (s SpritesSandbox) baking() bool { return s.e.Cfg.Sandbox.Bake.Every > 0 }
+
+// fileID identifies a file by its content.
+func fileID(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
 func (s SpritesSandbox) imagePath() string { return filepath.Join(s.dir, "image.json") }
@@ -191,7 +224,8 @@ func (s SpritesSandbox) imageKey(ctx context.Context) (string, error) {
 	cfg := s.e.Cfg
 	parts := []string{string(sprites.SetupScript), string(sprites.NftNoFib), string(sandboximage.Containerfile),
 		cfg.Sandbox.Image, cfg.Sandbox.Containerfile, cfg.Sandbox.Sprites.Org,
-		strconv.Itoa(cfg.Sandbox.Sprites.CPUs), strconv.Itoa(cfg.Sandbox.Sprites.RAM)}
+		strconv.Itoa(cfg.Sandbox.Sprites.CPUs), strconv.Itoa(cfg.Sandbox.Sprites.RAM),
+		strconv.FormatBool(s.baking()), cfg.Hooks.Install}
 	if f := cfg.Sandbox.Containerfile; f != "" {
 		body, err := git.New(cfg.Paths.Root).Run(ctx, "show", "origin/"+cfg.Branches.Integration+":"+f)
 		if err != nil {
@@ -226,9 +260,32 @@ func (s SpritesSandbox) ImageDue(ctx context.Context) (bool, string, error) {
 	case !ok:
 		return true, "no sprite image yet", nil
 	case img.Key != key:
-		return true, "the sandbox image, the agent CLI or the sprite size changed", nil
+		return true, "the sandbox image, the agent CLI, the install hook or the sprite size changed", nil
+	case !s.baking():
+		return false, "", nil
+	}
+	if age := time.Since(img.At); age >= s.e.Cfg.Sandbox.Bake.Every {
+		return true, fmt.Sprintf("baked %s ago", age.Truncate(time.Minute)), nil
+	}
+	b := NewBaker(s.e.Cfg, s.e.Store, s.e.Log)
+	if changed := b.WatchedChanges(ctx, img.Commit); len(changed) > 0 {
+		return true, strings.Join(changed, ", ") + " changed since the bake", nil
+	}
+	if d := s.currentData(); d != img.Data {
+		return true, "there is newer prepared data", nil
 	}
 	return false, "", nil
+}
+
+// currentData is the generation of prepared data a run starting now gets.
+func (s SpritesSandbox) currentData() string {
+	if !s.e.Cfg.Data.Enabled() {
+		return ""
+	}
+	if g, ok := (data.Store{Dir: s.e.Cfg.Data.Dir}).Current(); ok {
+		return g.Path
+	}
+	return ""
 }
 
 // lock holds the image lock, so that two claudeflow processes for this
@@ -326,13 +383,19 @@ func (s SpritesSandbox) BuildImage(ctx context.Context) (SpriteImage, error) {
 			return SpriteImage{}, err
 		}
 	}
-	_, _ = s.c.Exec(ctx, nil, name, "sudo", "bash", "-c", "rm -rf /var/tmp/image; mkdir -p "+spriteClaudeDir)
+	img := SpriteImage{Sprite: name, Key: key, Commit: commit}
+	if s.baking() {
+		if err := s.bakeImage(ctx, name, &img, step); err != nil {
+			return SpriteImage{}, err
+		}
+	}
+	_, _ = s.c.Exec(ctx, nil, name, "sudo", "bash", "-c", "rm -rf /var/tmp/image /var/tmp/claudeflow-bake; mkdir -p "+spriteClaudeDir)
 	cp, err := s.c.Checkpoint(ctx, name, "claudeflow sprite image for "+cfg.Repo)
 	if err != nil {
 		return SpriteImage{}, err
 	}
 	_ = s.c.KeepAwake(ctx, name, "")
-	img := SpriteImage{Sprite: name, Checkpoint: cp, Key: key, Commit: commit, At: time.Now().UTC(), Took: time.Since(started)}
+	img.Checkpoint, img.At, img.Took = cp, time.Now().UTC(), time.Since(started)
 	raw, _ := json.MarshalIndent(img, "", "  ")
 	if err := os.WriteFile(s.imagePath(), append(raw, '\n'), 0o644); err != nil {
 		return SpriteImage{}, err
@@ -345,6 +408,145 @@ func (s SpritesSandbox) BuildImage(ctx context.Context) (SpriteImage, error) {
 		}
 	}
 	return img, nil
+}
+
+// bakeImage bakes as much of a run's start into the image on sprite name as
+// can be: the claudeflow binary; the current prepared data; sandbox.image with
+// the integration branch at img.Commit checked out and the install hook run;
+// and the stack's images, pulled into slot 1's store by starting the stack
+// once, as a run would, with a command that does nothing.
+//
+// GitHub's token is used to fetch and is passed over stdin; it is in no file
+// and no layer, so the checkpoint holds none.
+func (s SpritesSandbox) bakeImage(ctx context.Context, name string, img *SpriteImage, step func(string, string, error) error) error {
+	cfg := s.e.Cfg
+	if err := step("claudeflow", "", s.c.Send(ctx, name, s.self, s.self, "755")); err != nil {
+		return err
+	}
+	img.Self = fileID(s.self)
+	if d := s.currentData(); d != "" {
+		if err := step("data", "", s.sendData(ctx, name, d)); err != nil {
+			return err
+		}
+		img.Data = d
+	}
+
+	b := NewBaker(cfg, s.e.Store, s.e.Log)
+	img.Baked = b.Name
+	token := githubToken(ctx)
+	out, err := s.c.Exec(ctx, strings.NewReader(token+"\n"), name, "sudo", "bash", "-c", `
+set -e; IFS= read -r GH_TOKEN || true; export GH_TOKEN
+remote=$1 branch=$2 commit=$3 tag=$4 helper=$5 containerfile=$6
+d=/var/tmp/image/bake; rm -rf "$d"; mkdir -p "$d"
+git init -q --initial-branch="$branch" "$d/src"
+git -C "$d/src" -c credential.helper="$helper" fetch -q --no-tags "$remote" "+refs/heads/$branch:refs/remotes/origin/$branch"
+git -C "$d/src" checkout -q -B "$branch" "$commit"
+git -C "$d/src" remote add origin "$remote"
+git -C "$d/src" config "branch.$branch.remote" origin
+git -C "$d/src" config "branch.$branch.merge" "refs/heads/$branch"
+printf '%s' "$containerfile" > "$d/Containerfile"
+podman build -q --pull=never -t "$tag" -f "$d/Containerfile" "$d" 2>&1
+rm -rf "$d"`, "_", cfg.Sandbox.RemoteURL(cfg.Repo), cfg.Branches.Integration, img.Commit, b.Name,
+		sandbox.CredentialHelper, b.Containerfile(cfg.Sandbox.Image, img.Commit))
+	if err := step("bake "+b.Name, out, err); err != nil {
+		return err
+	}
+
+	// Start the stack once, so that its images are in slot 1's store.
+	dir := "/var/tmp/claudeflow-bake"
+	spec := sandbox.Spec{
+		RunID: "bake", Remote: cfg.Sandbox.RemoteURL(cfg.Repo), Workdir: sandboxWorkdir(cfg.Repo),
+		Branch: cfg.Branches.Integration, StartPoint: cfg.Branches.Integration, Stack: true,
+		Command: "true", Env: map[string]string{}, Timeout: 30 * time.Minute, Log: dir + "/bake.log",
+	}
+	s.stack(&spec, bakedSlot, cfg.Branches.Integration, img.Data)
+	local, err := os.MkdirTemp(s.dir, "bake-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(local)
+	if err := spec.Write(filepath.Join(local, "spec.json")); err != nil {
+		return err
+	}
+	if err := s.c.Send(ctx, name, filepath.Join(local, "spec.json"), dir+"/spec.json", "600"); err != nil {
+		return err
+	}
+	if _, err := s.c.Exec(ctx, nil, name, "sudo", "touch", spec.Log); err != nil {
+		return err
+	}
+	secrets := map[string]string{}
+	if token != "" {
+		secrets["GH_TOKEN"] = token
+	}
+	p := s.podman()
+	start := sandbox.Start{RunID: "bake", Image: b.Name, Slot: bakedSlot, Spec: dir + "/spec.json", Log: spec.Log, Data: img.Data, Secrets: secrets}
+	env := envScript(secrets)
+	fmt.Fprintf(env, "export CF_NAME=%s CF_LOG=%s\n", shellQuote(p.Name("bake")), shellQuote(spec.Log))
+	args := append([]string{"sudo", "bash", "-c", `set -e; eval "$(cat)"; podman "$@" > /dev/null
+code=$(podman wait "$CF_NAME"); podman rm -f "$CF_NAME" > /dev/null
+tail -n 40 "$CF_LOG"; exit "$code"`, "_"}, p.RunArgs(start)...)
+	out, err = s.c.Exec(ctx, env, name, args...)
+	return step("start the stack once", out, err)
+}
+
+// sendData puts a generation of prepared data on sprite name, at its host
+// path.
+func (s SpritesSandbox) sendData(ctx context.Context, name, dir string) error {
+	archive, err := tarDir(dir)
+	if err != nil {
+		return err
+	}
+	_, err = s.c.Exec(ctx, bytes.NewReader(archive), name, "sudo", "sh", "-c",
+		`mkdir -p "$1" && tar -xf - -C "$1"`, "_", dir)
+	return err
+}
+
+// podman is how a sprite starts a run's container.
+func (s SpritesSandbox) podman() sandbox.Podman {
+	cfg := s.e.Cfg
+	return sandbox.Podman{
+		Image: cfg.Sandbox.Image, Prefix: "claudeflow-" + slug(cfg.Repo), Repo: cfg.Repo, Self: s.self,
+		Volumes: []string{
+			// The nested podman needs the same nft wrapper as the sprite's.
+			sprites.NftNoFibPath + ":/usr/local/bin/nft:ro",
+			spriteAgent + ":" + spriteAgent + ":ro",
+			spriteClaudeDir + ":" + spriteClaudeDir,
+		},
+	}
+}
+
+// stack fills in what a run with a stack needs to bring it up.
+func (s SpritesSandbox) stack(spec *sandbox.Spec, slot int, branch, data string) {
+	cfg := s.e.Cfg
+	spec.Install = cfg.Hooks.Install
+	spec.ComposeFile = cfg.Compose.File
+	spec.ComposeProfiles = cfg.Compose.Profiles
+	spec.Expose = cfg.Compose.Expose
+	spec.ReadyTimeout = cfg.Compose.ReadyTimeout
+	spec.AgentEnv = cfg.Agent.Env
+	spec.ComposeEnv = map[string]string{
+		"CLAUDEFLOW_SLOT":     strconv.Itoa(slot),
+		"CLAUDEFLOW_WORKTREE": spec.Workdir,
+		"CLAUDEFLOW_BRANCH":   branch,
+		"CLAUDEFLOW_PROJECT":  "cf",
+	}
+	if data != "" {
+		spec.ComposeEnv["CLAUDEFLOW_DATA"] = data
+	}
+}
+
+// envScript exports secrets for a shell that evals it from stdin.
+func envScript(secrets map[string]string) *bytes.Buffer {
+	var env bytes.Buffer
+	keys := make([]string, 0, len(secrets))
+	for k := range secrets {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		fmt.Fprintf(&env, "export %s=%s\n", k, shellQuote(secrets[k]))
+	}
+	return &env
 }
 
 // Tidy destroys this repository's sprites that nothing needs: run sprites no
@@ -422,21 +624,11 @@ func (s SpritesSandbox) Launch(ctx context.Context, l Launch) (state.Run, error)
 	spec.Env["CLAUDE_CONFIG_DIR"] = spriteClaudeDir
 	spec.AuthorName, spec.AuthorEmail = authorOf(ctx, e.Repo)
 	if spec.Stack {
-		spec.Install = cfg.Hooks.Install
-		spec.ComposeFile = cfg.Compose.File
-		spec.ComposeProfiles = cfg.Compose.Profiles
-		spec.Expose = cfg.Compose.Expose
-		spec.ReadyTimeout = cfg.Compose.ReadyTimeout
-		spec.AgentEnv = cfg.Agent.Env
-		spec.ComposeEnv = map[string]string{
-			"CLAUDEFLOW_SLOT":     strconv.Itoa(r.Slot),
-			"CLAUDEFLOW_WORKTREE": workdir,
-			"CLAUDEFLOW_BRANCH":   r.Branch,
-			"CLAUDEFLOW_PROJECT":  "cf",
-		}
-		if r.Data != "" {
-			spec.ComposeEnv["CLAUDEFLOW_DATA"] = r.Data
-		}
+		s.stack(&spec, r.Slot, r.Branch, r.Data)
+	}
+	if img.Baked != "" {
+		spec.Bake = fmt.Sprintf("the sprite image's bake of %s at %.12s, baked %s ago",
+			cfg.Branches.Integration, img.Commit, e.now().Sub(img.At).Truncate(time.Minute))
 	}
 	specPath := s.specPath(r.ID())
 	if err := spec.Write(specPath); err != nil {
@@ -456,16 +648,11 @@ func (s SpritesSandbox) Launch(ctx context.Context, l Launch) (state.Run, error)
 		}
 	}
 	inbox := l.Env["CLAUDEFLOW_INBOX"]
-	p := sandbox.Podman{
-		Image: cfg.Sandbox.Image, Prefix: "claudeflow-" + slug(cfg.Repo), Repo: cfg.Repo, Self: s.self,
-		Volumes: []string{
-			// The nested podman needs the same nft wrapper as the sprite's.
-			sprites.NftNoFibPath + ":/usr/local/bin/nft:ro",
-			spriteAgent + ":" + spriteAgent + ":ro",
-			spriteClaudeDir + ":" + spriteClaudeDir,
-		},
-	}
+	p := s.podman()
 	start := sandbox.Start{RunID: r.ID(), Spec: specPath, Log: r.Log, Inbox: inbox, Data: r.Data, Secrets: secrets}
+	if img.Baked != "" {
+		start.Image, start.Slot = img.Baked, bakedSlot
+	}
 
 	name := fmt.Sprintf("%s%s-%s", s.runPrefix(), r.ID(), randomHex(2))
 	s.launching.Store(name, true)
@@ -483,22 +670,22 @@ func (s SpritesSandbox) Launch(ctx context.Context, l Launch) (state.Run, error)
 	}
 	// The log so far — the prompt claudeflow wrote — goes too, so that the
 	// sprite's copy and this host's share a prefix and the transcript can be
-	// pulled by offset.
-	for _, f := range [][3]string{{s.self, s.self, "755"}, {specPath, specPath, "600"}, {r.Log, r.Log, "644"}} {
-		if _, err := os.Stat(f[0]); errors.Is(err, os.ErrNotExist) && f[0] == r.Log {
-			_ = touch(r.Log)
-		}
+	// pulled by offset. claudeflow and the data go only when the image does
+	// not carry them already.
+	sends := [][3]string{{specPath, specPath, "600"}, {r.Log, r.Log, "644"}}
+	if img.Self == "" || img.Self != fileID(s.self) {
+		sends = append(sends, [3]string{s.self, s.self, "755"})
+	}
+	if _, err := os.Stat(r.Log); errors.Is(err, os.ErrNotExist) {
+		_ = touch(r.Log)
+	}
+	for _, f := range sends {
 		if err := s.c.Send(ctx, name, f[0], f[1], f[2]); err != nil {
 			return fail(fmt.Errorf("send %s: %w", filepath.Base(f[0]), err))
 		}
 	}
-	if r.Data != "" {
-		archive, err := tarDir(r.Data)
-		if err != nil {
-			return fail(err)
-		}
-		if _, err := s.c.Exec(ctx, bytes.NewReader(archive), name, "sudo", "sh", "-c",
-			`mkdir -p "$1" && tar -xf - -C "$1"`, "_", r.Data); err != nil {
+	if r.Data != "" && r.Data != img.Data {
+		if err := s.sendData(ctx, name, r.Data); err != nil {
 			return fail(fmt.Errorf("send the data: %w", err))
 		}
 	}
@@ -507,17 +694,8 @@ func (s SpritesSandbox) Launch(ctx context.Context, l Launch) (state.Run, error)
 			return fail(err)
 		}
 	}
-	var env bytes.Buffer
-	keys := make([]string, 0, len(secrets))
-	for k := range secrets {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		fmt.Fprintf(&env, "export %s=%s\n", k, shellQuote(secrets[k]))
-	}
 	args := append([]string{"sudo", "bash", "-c", `set -e; eval "$(cat)"; exec podman "$@"`, "_"}, p.RunArgs(start)...)
-	if _, err := s.c.Exec(ctx, &env, name, args...); err != nil {
+	if _, err := s.c.Exec(ctx, envScript(secrets), name, args...); err != nil {
 		return fail(fmt.Errorf("start the sandbox on %s: %w", name, err))
 	}
 	r.Sandbox = name
@@ -529,7 +707,7 @@ func (s SpritesSandbox) Launch(ctx context.Context, l Launch) (state.Run, error)
 
 // container is the name of a run's container on its sprite.
 func (s SpritesSandbox) container(r state.Run) string {
-	return sandbox.Podman{Prefix: "claudeflow-" + slug(s.e.Cfg.Repo)}.Name(r.ID())
+	return s.podman().Name(r.ID())
 }
 
 // Alive errs towards alive, as the container sandbox does. It also brings

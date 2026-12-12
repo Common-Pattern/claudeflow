@@ -23,7 +23,11 @@ const stackProject = "cf"
 // credentialHelper answers git's credential requests with GH_TOKEN, so the
 // clone and the agent's pushes authenticate as the operator without the token
 // being written to a file or a remote URL.
-const credentialHelper = `!f() { test "$1" = get || exit 0; echo username=x-access-token; echo "password=${GH_TOKEN:-$GITHUB_TOKEN}"; }; f`
+const credentialHelper = CredentialHelper
+
+// CredentialHelper is a git credential helper that answers with GH_TOKEN, or
+// GITHUB_TOKEN, from the environment of the git that asks.
+const CredentialHelper = `!f() { test "$1" = get || exit 0; echo username=x-access-token; echo "password=${GH_TOKEN:-$GITHUB_TOKEN}"; }; f`
 
 // Inside prepares the run a spec describes and runs its agent, returning the
 // agent's exit code. It is what the sandbox container runs.

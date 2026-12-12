@@ -188,15 +188,15 @@ func (b Baker) Due(ctx context.Context, now time.Time) (bool, string) {
 	if age := now.Sub(r.At); age >= b.Every {
 		return true, fmt.Sprintf("baked %s ago", age.Truncate(time.Minute))
 	}
-	if changed := b.watchedChanges(ctx, r.Commit); len(changed) > 0 {
+	if changed := b.WatchedChanges(ctx, r.Commit); len(changed) > 0 {
 		return true, strings.Join(changed, ", ") + " changed since the bake"
 	}
 	return false, ""
 }
 
-// watchedChanges lists watched files that differ between the baked commit
+// WatchedChanges lists watched files that differ between the baked commit
 // and the integration branch as the host last fetched it.
-func (b Baker) watchedChanges(ctx context.Context, baked string) []string {
+func (b Baker) WatchedChanges(ctx context.Context, baked string) []string {
 	if baked == "" || len(b.Watch) == 0 {
 		return nil
 	}
@@ -278,7 +278,7 @@ func (b Baker) build(ctx context.Context, logPath string) (Record, error) {
 	if err := b.source(ctx, filepath.Join(work, "src"), commit); err != nil {
 		return Record{}, fmt.Errorf("prepare the source: %w", err)
 	}
-	containerfile := b.containerfile(base, commit)
+	containerfile := b.Containerfile(base, commit)
 	b.logf("bake: building %s at %s from %s (log %s)", b.Name, short(commit), b.Base, logPath)
 	if err := os.WriteFile(filepath.Join(work, "Containerfile"), []byte(containerfile), 0o644); err != nil {
 		return Record{}, err
@@ -317,12 +317,12 @@ func (b Baker) source(ctx context.Context, dir, commit string) error {
 	return nil
 }
 
-// containerfile is the bake's build: the checkout, and the install hook run
+// Containerfile is the bake's build: the checkout, and the install hook run
 // in it as a run runs it.
 //
 // A run is the container's root, and so is the bake, so what the hook
 // installs is laid out as a run will find it.
-func (b Baker) containerfile(base, commit string) string {
+func (b Baker) Containerfile(base, commit string) string {
 	var f strings.Builder
 	fmt.Fprintf(&f, "FROM %s\n", base)
 	f.WriteString("USER root\n")

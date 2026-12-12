@@ -723,14 +723,28 @@ sandbox:
     # fly: ~/.fly/bin/fly  # flyctl; found on PATH or in ~/.fly/bin otherwise
 ```
 
-**The sprite image.** `serve` keeps one per repository, `cf-<owner>-<name>-image-…`:
-a fresh sprite with podman, claudeflow's sandbox image, `sandbox.image` built
-from `sandbox.containerfile` as the integration branch has it (its directory is
-the build context), and this host's build of the agent CLI, checkpointed. It
-is rebuilt when any of those changes, checked every ten minutes, and the
-previous one is destroyed once the new one is recorded. Building one takes a
-few minutes; `claudeflow sprites build` does it in the foreground, and the
-first run builds it if nothing has.
+**The sprite image.** `serve` keeps one per repository, `cf-<owner>-<name>-image-…`,
+and bakes as much of a run's start into it as it can:
+- podman, claudeflow's sandbox image, and `sandbox.image` built from
+  `sandbox.containerfile` as the integration branch has it (its directory is
+  the build context);
+- this host's build of the agent CLI and of claudeflow;
+- the current generation of prepared data, at its host path;
+- a bake of `sandbox.image`, as for the container sandbox: the integration
+  branch checked out and the install hook run;
+- the stack's images, pulled by starting the stack once, as a run would.
+
+A run forked from it fetches what was pushed since, finds the install hook
+has little to do, and starts its stack from images already there. Only what
+the image lacks — newer data, a newer claudeflow — is sent at launch.
+
+It is rebuilt when any of its inputs changes, when the bake is older than
+`sandbox.bake.every` (24h by default; 0 leaves out the bake, the data and the
+stack's images), when a path in `sandbox.bake.watch` changes on the integration
+branch, and when newer data has been prepared. `serve` checks every ten
+minutes, and runs keep forking the previous image until the new one is
+recorded, after which the previous one is destroyed. `claudeflow sprites build`
+builds one in the foreground, and the first run builds one if nothing has.
 
 **Credentials.** A sprite has none of this host's files, so it does not share
 the host's Claude login: list a credential in `sandbox.env` and give it to
@@ -745,9 +759,7 @@ sprite, and comments are pushed to it, every 15 seconds while the run is live,
 whenever the supervisor checks on it, and once more at teardown. Each pull
 takes only what was added since the last, so the host's copy is never more
 than a few seconds behind, and a sprite lost mid-run takes at most that much
-with it. The stack's images are pulled by each run, since every sprite is
-new; at sprite network speeds that is seconds. Baking (`sandbox.bake`) is for
-the container sandbox only.
+with it.
 
 **What is lost.** Service ports are not published to this host, so a run's
 stack cannot be browsed over the tailnet, and the agent's own history stays on
