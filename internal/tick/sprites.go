@@ -51,6 +51,9 @@ type SpritesSandbox struct {
 	// launching names sprites whose run is not recorded yet, so that tidying
 	// does not take them for orphans.
 	launching *sync.Map
+	// syncing holds a lock per run, so that the transcript loop and the
+	// engine's own checks never pull the same bytes twice.
+	syncing *sync.Map
 	// host looks after runs started in a container on this host, before the
 	// repository moved to sprites, until they end.
 	host Sandbox
@@ -79,12 +82,31 @@ func (s SpritesSandbox) Serve(ctx context.Context, every time.Duration) {
 			}
 		}
 		s.Tidy(ctx)
+		s.forgetSyncs()
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(every):
 		}
 	}
+}
+
+// forgetSyncs drops the locks of runs that are no longer recorded.
+func (s SpritesSandbox) forgetSyncs() {
+	runs, err := s.e.Store.Runs()
+	if err != nil {
+		return
+	}
+	live := map[string]bool{}
+	for _, r := range runs {
+		live[r.ID()] = true
+	}
+	s.syncing.Range(func(k, _ any) bool {
+		if !live[k.(string)] {
+			s.syncing.Delete(k)
+		}
+		return true
+	})
 }
 
 // Image is the current sprite image, if there is one.
@@ -110,6 +132,7 @@ func newSpritesSandbox(e Engine, self string) SpritesSandbox {
 		self:      self,
 		dir:       filepath.Join(e.Store.Dir(), "sprites"),
 		launching: &sync.Map{},
+		syncing:   &sync.Map{},
 		host:      hostContainers(e, self),
 	}
 }
@@ -536,9 +559,50 @@ func (s SpritesSandbox) Alive(r state.Run) bool {
 	return strings.TrimSpace(out) == "running"
 }
 
+// TranscriptEvery is how often live runs' transcripts are pulled from their
+// sprites, between the engine's own checks.
+const TranscriptEvery = 15 * time.Second
+
+// SyncTranscripts pulls every live sprite run's transcript, and pushes it
+// any comments, every interval until ctx ends. Without it a transcript is
+// only as fresh as the last tick, and a sprite lost between ticks takes
+// everything written since with it.
+func (s SpritesSandbox) SyncTranscripts(ctx context.Context, every time.Duration) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(every):
+		}
+		runs, err := s.e.Store.Runs()
+		if err != nil {
+			continue
+		}
+		var wg sync.WaitGroup
+		for _, r := range runs {
+			if !r.InPhase(state.PhaseRunning) || r.Sandbox == "" || s.onHost(r) {
+				continue
+			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				c, cancel := context.WithTimeout(ctx, time.Minute)
+				defer cancel()
+				s.sync(c, r)
+			}()
+		}
+		wg.Wait()
+	}
+}
+
 // sync pulls what the run has added to its transcript since the last pull,
 // and hands the run any comments that arrived for it.
 func (s SpritesSandbox) sync(ctx context.Context, r state.Run) {
+	if s.syncing != nil {
+		mu, _ := s.syncing.LoadOrStore(r.ID(), &sync.Mutex{})
+		mu.(*sync.Mutex).Lock()
+		defer mu.(*sync.Mutex).Unlock()
+	}
 	if r.Log != "" {
 		var have int64
 		if info, err := os.Stat(r.Log); err == nil {

@@ -740,9 +740,12 @@ container by name, over the stdin of the command that starts it, never in a
 command line. flyctl runs as the operator's own login.
 
 **What a run sees.** The same as in a container on this host, with
-`localhost` service addresses inside the sprite. The transcript is pulled, and
-comments are pushed, each time the supervisor checks on the run, and once more
-at teardown. The stack's images are pulled by each run, since every sprite is
+`localhost` service addresses inside the sprite. The transcript is pulled from the
+sprite, and comments are pushed to it, every 15 seconds while the run is live,
+whenever the supervisor checks on it, and once more at teardown. Each pull
+takes only what was added since the last, so the host's copy is never more
+than a few seconds behind, and a sprite lost mid-run takes at most that much
+with it. The stack's images are pulled by each run, since every sprite is
 new; at sprite network speeds that is seconds. Baking (`sandbox.bake`) is for
 the container sandbox only.
 

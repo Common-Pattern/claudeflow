@@ -1,6 +1,7 @@
 package tick
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -214,5 +215,43 @@ func TestSpritesLeavesHostContainerRunsToTheContainerSandbox(t *testing.T) {
 	}
 	if calls := flyCalls(t, dir); len(calls) != 0 {
 		t.Errorf("fly was asked about a host container: %v", calls)
+	}
+}
+
+// The transcript loop pulls a live sprite run's transcript between ticks,
+// and asks nothing about runs parked on checks or still on this host.
+func TestSpritesTranscriptLoopPullsLiveRuns(t *testing.T) {
+	s, dir := newSpritesTest(t)
+	log := filepath.Join(t.TempDir(), "build-7.log")
+	_ = os.WriteFile(log, []byte("prompt\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "remote-log"), []byte("prompt\nturn one\n"), 0o644)
+	for _, r := range []state.Run{
+		{Kind: state.KindBuild, Ref: 7, Log: log, Sandbox: "cf-owner-name-run-build-7-aa00"},
+		{Kind: state.KindBuild, Ref: 8, Log: log, Phase: state.PhaseAwaitingCI},
+		{Kind: state.KindBuild, Ref: 9, Log: log, Sandbox: "claudeflow-owner-name-build-9"},
+	} {
+		if err := s.e.Store.SaveRun(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { s.SyncTranscripts(ctx, 10*time.Millisecond); close(done) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if got, _ := os.ReadFile(log); string(got) == "prompt\nturn one\n" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	if got, _ := os.ReadFile(log); string(got) != "prompt\nturn one\n" {
+		t.Fatalf("log = %q, want the sprite's", got)
+	}
+	for _, c := range flyCalls(t, dir) {
+		if hasCall([][]string{c}, "-s", "cf-owner-name-run-build-7-aa00") < 0 {
+			t.Errorf("fly asked about something other than the live run: %v", c)
+		}
 	}
 }
