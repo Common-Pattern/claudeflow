@@ -158,6 +158,15 @@ func Run(ctx context.Context, o Options) Report {
 	if o.HaveConfig {
 		r = append(r, checkRepoAccess(ctx, o))
 	}
+	// A configuration without a Compose file only runs Actions jobs: no
+	// agent and no Compose stack ever run on this host for it.
+	if o.HaveConfig && !o.Cfg.WorksIssues() {
+		r = append(r, checkStateDir(o), checkCheckout(ctx, o))
+		if o.Cfg.Actions.Enabled() {
+			r = append(r, checkActions(ctx, o))
+		}
+		return r
+	}
 	r = append(r, checkAgent(ctx, o), checkAgentUpdates(ctx, o), checkCompose(ctx, o))
 	if o.HaveConfig {
 		r = append(r, checkComposeFile(ctx, o), checkStateDir(o), checkCheckout(ctx, o))

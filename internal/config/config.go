@@ -72,6 +72,12 @@ const (
 	MergeHuman = "human"
 )
 
+// WorksIssues reports whether claudeflow works the repository's issues. A
+// configuration without a Compose file only runs the repository's Actions
+// jobs (actions:), and works no issues: every run needs the environment the
+// Compose file describes.
+func (c Config) WorksIssues() bool { return c.Compose.File != "" }
+
 // HumanMerges reports whether a human merges each pull request.
 func (c Config) HumanMerges() bool { return c.Merge == MergeHuman }
 
@@ -716,7 +722,10 @@ func (c Config) Validate() error {
 	if owner, name, ok := strings.Cut(c.Repo, "/"); !ok || owner == "" || name == "" {
 		return fmt.Errorf("%w: repo %q must be owner/name", ErrInvalid, c.Repo)
 	}
-	if c.User == "" {
+	if !c.WorksIssues() && !c.Actions.Enabled() {
+		return fmt.Errorf("%w: compose.file is required — every project must ship a Compose file describing its environment", ErrInvalid)
+	}
+	if c.User == "" && c.WorksIssues() {
 		return fmt.Errorf("%w: user is required — without it the agent would treat its own comments as instructions", ErrInvalid)
 	}
 	for name, label := range map[string]string{
@@ -752,9 +761,6 @@ func (c Config) Validate() error {
 	}
 	if c.Limits.BuildTimeout <= 0 || c.Limits.PlanTimeout <= 0 {
 		return fmt.Errorf("%w: timeouts must be positive", ErrInvalid)
-	}
-	if c.Compose.File == "" {
-		return fmt.Errorf("%w: compose.file is required — every project must ship a Compose file describing its environment", ErrInvalid)
 	}
 	if c.Compose.ReadyTimeout <= 0 {
 		return fmt.Errorf("%w: compose.readyTimeout must be positive", ErrInvalid)

@@ -58,3 +58,15 @@ func TestActionsRejects(t *testing.T) {
 		}
 	}
 }
+
+// A repository whose issues claudeflow does not work can still have it run
+// its Actions jobs: no Compose file, no user.
+func TestActionsOnlyConfig(t *testing.T) {
+	cfg, err := Parse([]byte("repo: acme/tools\nactions:\n  runner: sprites\n  sprites:\n    org: x\n"), "/checkout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.WorksIssues() || !cfg.Actions.Enabled() {
+		t.Errorf("WorksIssues = %v, Actions = %v", cfg.WorksIssues(), cfg.Actions.Enabled())
+	}
+}

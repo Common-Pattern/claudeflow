@@ -128,6 +128,7 @@ func run() error {
 
 	// doctor runs before the config is required: "can this host run anything"
 	// is a useful question when the config is the thing that is wrong.
+	fetchBeforeLoad = cmd == "serve" || (cmd == "actions" && len(rest) == 1 && rest[0] == "serve")
 	cfg, cfgSrc, cfgErr := loadConfig(*cfgPath)
 	if cmd == "doctor" {
 		return runDoctor(cfg, cfgSrc, cfgErr)
@@ -145,6 +146,25 @@ func run() error {
 	// restarted supervisor re-adopts it rather than orphaning it.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	// A configuration without a Compose file only runs the repository's
+	// Actions jobs: serve runs those, and the commands about issues and runs
+	// have nothing to act on.
+	if !cfg.WorksIssues() {
+		switch cmd {
+		case "serve":
+			return serveActions(ctx, actions.New(cfg, logf), cfgSrc)
+		case "status":
+			fmt.Printf("repo:    %s (Actions jobs only; no compose.file, so no issues are worked)\n", cfg.Repo)
+			for _, l := range actions.New(cfg, logf).Summary(ctx, time.Now()) {
+				fmt.Printf("actions: %s\n", l)
+			}
+			return nil
+		case "actions":
+		default:
+			return fmt.Errorf("%s works on issues and runs, and this configuration has no compose.file: it only runs the repository's Actions jobs", cmd)
+		}
+	}
 
 	switch cmd {
 	case "serve":

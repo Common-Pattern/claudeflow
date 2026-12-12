@@ -841,8 +841,21 @@ it is the point past which more concurrency stops making the suite faster.
 
 `claudeflow actions` shows the base, the bake and the live runners.
 `claudeflow actions bake` and `claudeflow actions base` build one in the
-foreground. `claudeflow actions serve` runs the jobs and nothing else, for a
-repository whose issues claudeflow does not work.
+foreground. `claudeflow actions serve` runs the jobs and nothing else, even
+where the configuration also describes issue work that this host should not do.
+
+**A repository that only wants its jobs run** needs no Compose file, agent or
+user. Leave out `compose.file`: a configuration with `actions:` and no Compose
+file only runs the repository's Actions jobs. `serve` then runs those, `status`
+and `doctor` report on them, and the commands about issues and runs refuse.
+
+```yaml
+repo: acme/tools
+actions:
+  runner: sprites
+  sprites:
+    org: my-sprites-org
+```
 
 ## Commands
 

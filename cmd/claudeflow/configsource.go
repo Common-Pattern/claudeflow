@@ -59,6 +59,12 @@ func (s configSource) String() string {
 //
 // A file given with -c is read as it is: naming one is asking for exactly
 // that file.
+// fetchBeforeLoad makes loadConfig fetch the integration branch before
+// reading the committed configuration. serve sets it: a service started from
+// a checkout nobody has fetched lately would otherwise run a configuration
+// that is out of date, until its first check a minute later.
+var fetchBeforeLoad bool
+
 func loadConfig(path string) (config.Config, configSource, error) {
 	if path != "" {
 		cfg, err := config.Load(path)
@@ -99,6 +105,12 @@ func loadCommitted(ctx context.Context, file string) (config.Config, configSourc
 		return working("")
 	}
 	ref := "origin/" + branch
+	if fetchBeforeLoad {
+		// A long-running command reads the branch as it is now, not as this
+		// checkout last happened to fetch it. Failing to fetch leaves the
+		// copy already fetched, which is what there would be without this.
+		_, _ = gitOut(ctx, root, "fetch", "--prune", "--quiet")
+	}
 	committed, err := gitShow(ctx, root, ref+":"+rel)
 	if err != nil {
 		// Not committed there yet, or the branch is not fetched: the file in
