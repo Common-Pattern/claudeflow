@@ -516,6 +516,11 @@ func status(ctx context.Context, cfg config.Config, st *state.Store) error {
 		if err != nil {
 			continue
 		}
+		if group.label == l.Queued {
+			// The queued label stays on for good, so it alone lists every
+			// issue ever queued; show only those waiting for a build.
+			issues, _ = tick.SplitQueued(issues, l)
+		}
 		fmt.Printf("\n%s:\n", group.title)
 		if len(issues) == 0 {
 			fmt.Println("  (none)")
