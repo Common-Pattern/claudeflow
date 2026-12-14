@@ -8,74 +8,51 @@ import (
 	"testing"
 	"time"
 
+	"github.com/actions/scaleset"
+
 	"github.com/Common-Pattern/claudeflow/internal/config"
 )
 
-func ids(jobs []Job) []int64 {
-	var out []int64
-	for _, j := range jobs {
-		out = append(out, j.ID)
+// A runner is started for every job assigned to the scale set, within max,
+// and a runner whose job is done does not count.
+func TestToStart(t *testing.T) {
+	live := func(phases ...string) map[string]*runner {
+		m := map[string]*runner{}
+		for i, ph := range phases {
+			m[string(rune('a'+i))] = &runner{phase: ph}
+		}
+		return m
 	}
-	return out
-}
-
-func TestPlan(t *testing.T) {
-	now := time.Now()
-	q := []Job{{ID: 1}, {ID: 2}, {ID: 3}}
 	cases := []struct {
-		name string
-		live []liveRunner
-		busy map[string]bool
-		room int
-		want []int64
+		name        string
+		live        map[string]*runner
+		wanted, max int
+		want        int
 	}{
-		{"one runner per job", nil, nil, 4, []int64{1, 2, 3}},
-		{"capped by room", nil, nil, 2, []int64{1, 2}},
-		{"an idle runner will take its own job", []liveRunner{{"a", 1, now}}, nil, 4, []int64{2, 3}},
-		// The jobs API lags: job 1 is still listed after "a" took it.
-		{"a busy runner's job is claimed for a while", []liveRunner{{"a", 1, now.Add(-time.Minute)}}, map[string]bool{"a": true}, 4, []int64{2, 3}},
-		// Long after, a job still queued is another run of it: start one.
-		{"then it is not", []liveRunner{{"a", 1, now.Add(-10 * time.Minute)}}, map[string]bool{"a": true}, 4, []int64{1, 2, 3}},
-		// "a" was started for job 9, which another runner took: it takes one of these.
-		{"a spare runner takes one", []liveRunner{{"a", 9, now}}, nil, 4, []int64{1, 2}},
-		{"no room", nil, nil, 0, nil},
+		{"nothing assigned", live(), 0, 4, 0},
+		{"three jobs, no runners", live(), 3, 4, 3},
+		{"capped at max", live(), 9, 4, 4},
+		{"runners already starting", live("starting", "waiting"), 3, 4, 1},
+		{"a done runner does not count", live("running", "done"), 2, 4, 1},
+		{"more runners than jobs", live("running", "running"), 1, 4, -1},
 	}
 	for _, c := range cases {
-		got := ids(plan(q, c.live, c.busy, now, c.room))
-		if len(got) != len(c.want) {
-			t.Errorf("%s: plan = %v, want %v", c.name, got, c.want)
-			continue
-		}
-		for i := range got {
-			if got[i] != c.want[i] {
-				t.Errorf("%s: plan = %v, want %v", c.name, got, c.want)
-				break
-			}
+		if got := toStart(c.live, c.wanted, c.max); got != c.want {
+			t.Errorf("%s: toStart = %d, want %d", c.name, got, c.want)
 		}
 	}
 }
 
-func TestServable(t *testing.T) {
-	ours := []string{"self-hosted", "Linux", "X64"}
-	for _, c := range []struct {
-		want []string
-		ok   bool
-	}{
-		{[]string{"self-hosted"}, true},
-		{[]string{"self-hosted", "linux"}, true},
-		{[]string{"ubuntu-latest"}, false},
-		{[]string{"self-hosted", "gpu"}, false},
-		{nil, false},
-	} {
-		if got := servable(c.want, ours); got != c.ok {
-			t.Errorf("servable(%v) = %v, want %v", c.want, got, c.ok)
-		}
+func TestSameLabels(t *testing.T) {
+	have := []scaleset.Label{{Name: "self-hosted"}, {Name: "Linux"}, {Name: "X64"}}
+	if !sameLabels(have, []string{"X64", "linux", "self-hosted"}) {
+		t.Error("labels differing only in case and order are not the same")
+	}
+	if sameLabels(have, []string{"self-hosted", "Linux"}) {
+		t.Error("a missing label is not noticed")
 	}
 }
 
-// Every sprite a repository's claudeflow makes is named for that repository,
-// so two repositories with the same name under different owners never touch
-// each other's.
 func TestPrefixIsPerRepository(t *testing.T) {
 	a := (&Pool{Repo: "Common-Pattern/membr"}).prefix()
 	b := (&Pool{Repo: "sudhirj/membr"}).prefix()
@@ -158,5 +135,17 @@ func TestBakeDue(t *testing.T) {
 	_ = p.saveImage("base", base)
 	if src, _ := p.Source(); src.Sprite != base.Sprite {
 		t.Errorf("source = %s after the base was rebuilt, want the base", src.Ref())
+	}
+}
+
+func TestWaited(t *testing.T) {
+	q := time.Date(2026, 12, 14, 5, 47, 42, 0, time.UTC)
+	if got := waited(q, q.Add(4*time.Second+300*time.Millisecond)); got != ", queued 4s before" {
+		t.Errorf("waited = %q", got)
+	}
+	for _, c := range [][2]time.Time{{{}, q}, {q, {}}, {q, q.Add(-time.Second)}} {
+		if got := waited(c[0], c[1]); got != "" {
+			t.Errorf("waited(%v, %v) = %q, want nothing", c[0], c[1], got)
+		}
 	}
 }

@@ -340,7 +340,7 @@ func serve(ctx context.Context, cfg config.Config, src configSource, st *state.S
 		go sb.SyncTranscripts(ctx, tick.TranscriptEvery)
 	}
 	if cfg.Actions.Enabled() {
-		go actions.New(cfg, logf).Serve(ctx)
+		defer startPool(ctx, actions.New(cfg, logf))()
 	}
 	gh := forge.NewGH(cfg.Repo)
 	var etag string

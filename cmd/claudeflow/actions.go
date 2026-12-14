@@ -46,6 +46,22 @@ func runActions(ctx context.Context, cfg config.Config, src configSource, args [
 	}
 }
 
+// startPool serves p until the returned stop is called, which waits a
+// little for it to let go of its scale-set session, so that the serve that
+// follows can listen at once rather than wait for the session to lapse.
+func startPool(ctx context.Context, p *actions.Pool) (stop func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { p.Serve(ctx); close(done) }()
+	return func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+		}
+	}
+}
+
 // serveActions runs the repository's Actions jobs and nothing else, for a
 // repository whose issues claudeflow does not work. Like serve, it restarts
 // to apply a configuration changed on the integration branch.
@@ -54,8 +70,7 @@ func serveActions(ctx context.Context, p *actions.Pool, src configSource) error 
 		logf("config: %s", src.Note)
 	}
 	logf("config: %s", src)
-	done := make(chan struct{})
-	go func() { p.Serve(ctx); close(done) }()
+	defer startPool(ctx, p)()
 	var refused []byte
 	for {
 		select {

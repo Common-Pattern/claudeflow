@@ -873,17 +873,28 @@ is taken when every label it asks for is in `actions.labels` (by default
 runners. A private repository is needed: GitHub does not offer public
 repositories' jobs to self-hosted runners unless told to.
 
-**Credentials stay on this host.** `serve` polls the repository's queued jobs
-through `gh`. For each job it forks a sprite and registers a single-use (JIT)
-runner through `gh`'s own login, which needs admin on the repository. It hands
-the runner configuration to the sprite through stdin and starts the runner. The
-sprite holds no other credential. A runner that has taken no job after
-`actions.idle` (5m) is retired, because another runner took the job it was
-started for. A sprite that `serve` lost track of, through a restart or crash,
-is destroyed once its job ends, never during it.
+**Jobs arrive through a runner scale set.** `serve` registers one on the
+repository, `cf-<owner>-<name>`, with `actions.labels`, and holds a message
+session on it, through GitHub's own scale set client
+([actions/scaleset](https://github.com/actions/scaleset)). GitHub assigns the
+repository's matching jobs to the scale set, and the session's long poll
+reports each one the moment it is assigned, with how many jobs the scale set
+has in all. `serve` keeps a runner for each, up to `actions.max`, forking a
+sprite for every one it starts: the job reaches a runner seconds after it is
+queued, with no polling of the jobs API. The scale set is kept when `serve`
+stops, because a job assigned to it stays with it: jobs queued meanwhile wait
+for `serve` to return.
+
+**Credentials stay on this host.** `gh`'s own login, which needs admin on the
+repository, registers the scale set and each single-use (JIT) runner in it.
+`serve` hands the runner configuration to the sprite through stdin and starts
+the runner. The sprite holds no other credential. A runner that has taken no
+job after `actions.idle` (5m) is retired: the job it was started for was
+cancelled or went to another runner. A sprite that `serve` lost track of,
+through a restart or crash, is destroyed once its job ends, never during it.
 
 **The runner base** is a sprite set up by the script shipped in claudeflow
-(`internal/actions/sprite/setup.sh`) and then checkpointed. It has podman, a
+(`internal/sprites/files/setup.sh`) and then checkpointed. It has podman, a
 compose provider, `docker` as podman, and the Actions runner, running as root.
 It also works around the Sprites 2 kernel, which has no nft `fib` expression,
 so that published ports work. `serve` builds it the first time and rebuilds it

@@ -24,20 +24,23 @@ import (
 	"sync"
 	"time"
 
+	"github.com/actions/scaleset"
+
 	"github.com/Common-Pattern/claudeflow/internal/config"
 	"github.com/Common-Pattern/claudeflow/internal/git"
 	"github.com/Common-Pattern/claudeflow/internal/sprites"
 )
 
-// Timings. Poll is how often queued jobs are looked for; Claim is how long
-// the jobs API can go on listing a job as queued after a runner took it.
+// Timings. Reconcile is how often runners are checked against the jobs
+// assigned to the scale set between messages, and reap how often orphaned
+// sprites are looked for.
 const (
-	poll        = 20 * time.Second
-	claim       = 3 * time.Minute
-	watchEvery  = 30 * time.Second
-	maxJob      = 6 * time.Hour // GitHub's own limit on a job
-	imagesEvery = 10 * time.Minute
-	imageRetry  = 30 * time.Minute
+	reconcileEvery = 15 * time.Second
+	reapEvery      = 20 * time.Second
+	watchEvery     = 30 * time.Second
+	maxJob         = 6 * time.Hour // GitHub's own limit on a job
+	imagesEvery    = 10 * time.Minute
+	imageRetry     = 30 * time.Minute
 )
 
 // Pool runs one repository's jobs.
@@ -58,6 +61,14 @@ type Pool struct {
 
 	mu   sync.Mutex
 	live map[string]*runner
+	// ss is the scale set client and ssID the repository's scale set, once
+	// the listener has found it.
+	ss   *scaleset.Client
+	ssID int
+	// wanted is how many jobs the scale set last said were assigned to it.
+	wanted int
+	// waiting is why runners cannot start now, said once.
+	waiting string
 	// done remembers runners that just finished: the sprite list takes a
 	// moment to stop listing a destroyed sprite, and reap must not take it
 	// for an orphan meanwhile.
@@ -74,9 +85,9 @@ func New(cfg config.Config, log func(string, ...any)) *Pool {
 
 type runner struct {
 	name    string
-	job     int64 // the queued job it was started for
 	started time.Time
-	phase   string
+	// phase is starting, waiting, running or done.
+	phase string
 }
 
 func (p *Pool) logf(format string, args ...any) {
@@ -106,23 +117,36 @@ func (p *Pool) Serve(ctx context.Context) {
 	p.logf("actions: running %s jobs labelled [%s] on %s sprites (at most %d at once)",
 		p.Repo, strings.Join(p.Cfg.Labels, " "), p.Cfg.Sprites.Org, p.Cfg.Max)
 	go p.images(ctx)
-	waiting := ""
+	go p.every(ctx, reapEvery, p.reap)
+	go p.every(ctx, reconcileEvery, p.reconcile)
+	failed := ""
 	for {
-		p.reap(ctx)
-		if err := p.cycle(ctx); err != nil && ctx.Err() == nil {
-			// Said once per distinct reason, not every 20 seconds.
-			if err.Error() != waiting {
-				p.logf("actions: %v", err)
-				waiting = err.Error()
-			}
-		} else {
-			waiting = ""
+		err := p.listen(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		// Said once per distinct reason, not every retry.
+		if err != nil && err.Error() != failed {
+			p.logf("actions: %v; listening again in %s", err, retryListen)
+			failed = err.Error()
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(poll):
+		case <-time.After(retryListen):
 		}
+	}
+}
+
+// every runs f every interval until ctx ends.
+func (p *Pool) every(ctx context.Context, interval time.Duration, f func(context.Context)) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(interval):
+		}
+		f(ctx)
 	}
 }
 
@@ -159,97 +183,13 @@ func (p *Pool) images(ctx context.Context) {
 	}
 }
 
-// liveRunner is what plan needs to know of a runner.
-type liveRunner struct {
-	name    string
-	job     int64
-	started time.Time
-}
-
-// plan picks the queued jobs to start runners for.
-//
-// Each runner is started for one queued job, but any runner may take any job.
-// The jobs API lags: a job can stay listed as queued for a while after a
-// runner took it. So a job counts as claimed while the runner started for it
-// is idle (it will take it), or for claim after that runner was started if
-// the runner is busy. A runner that is idle while its own job is no longer
-// queued is spare: it will take some other queued job, and one fewer runner
-// needs starting.
-func plan(queued []Job, live []liveRunner, busy map[string]bool, now time.Time, room int) []Job {
-	waiting := map[int64]bool{}
-	for _, j := range queued {
-		waiting[j.ID] = true
-	}
-	claimed := map[int64]bool{}
-	spare := 0
-	for _, r := range live {
-		switch {
-		case busy[r.name]:
-			if now.Sub(r.started) < claim {
-				claimed[r.job] = true
-			}
-		case waiting[r.job]:
-			claimed[r.job] = true
-		default:
-			spare++
-		}
-	}
-	var unclaimed []Job
-	for _, j := range queued {
-		if !claimed[j.ID] {
-			unclaimed = append(unclaimed, j)
-		}
-	}
-	want := min(len(unclaimed)-spare, room)
-	if want <= 0 {
-		return nil
-	}
-	return unclaimed[:want]
-}
-
-// cycle starts a runner for each queued job that no runner will take.
-func (p *Pool) cycle(ctx context.Context) error {
-	src, err := p.Source()
-	if err != nil {
-		return fmt.Errorf("%w; jobs wait for it", err)
-	}
-	queued, err := p.queued(ctx)
-	if err != nil {
-		return err
-	}
-	if len(queued) == 0 {
-		return nil
-	}
-	regs, err := p.registrations(ctx, p.jobPrefix())
-	if err != nil {
-		return err
-	}
-	busy := map[string]bool{}
-	for _, r := range regs {
-		busy[r.Name] = r.Busy
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.live == nil {
-		p.live = map[string]*runner{}
-	}
-	var live []liveRunner
-	for _, r := range p.live {
-		live = append(live, liveRunner{r.name, r.job, r.started})
-	}
-	start := plan(queued, live, busy, time.Now(), p.Cfg.Max-len(p.live))
-	for _, j := range start {
-		r := &runner{name: p.jobPrefix() + randHex(4), job: j.ID, started: time.Now(), phase: "starting"}
-		p.live[r.name] = r
-		p.logf("actions: %s: for job %d %q", r.name, j.ID, j.Name)
-		go p.run(ctx, r, src)
-	}
-	return nil
-}
-
+// setPhase moves a runner on, unless the scale set has already said its job
+// is done.
 func (p *Pool) setPhase(r *runner, phase string) {
 	p.mu.Lock()
-	r.phase = phase
+	if r.phase != "done" {
+		r.phase = phase
+	}
 	p.mu.Unlock()
 }
 
@@ -473,7 +413,7 @@ func (p *Pool) Live() []string {
 	defer p.mu.Unlock()
 	var out []string
 	for _, r := range p.live {
-		out = append(out, fmt.Sprintf("%s %s for job %d, %s", r.name, r.phase, r.job, time.Since(r.started).Truncate(time.Second)))
+		out = append(out, fmt.Sprintf("%s %s, %s", r.name, r.phase, time.Since(r.started).Truncate(time.Second)))
 	}
 	sort.Strings(out)
 	return out
