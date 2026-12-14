@@ -576,11 +576,6 @@ func landPR(ctx context.Context, cfg config.Config, st *state.Store, args []stri
 	if err != nil {
 		return fmt.Errorf("pull request number: %w", err)
 	}
-	worktree, _ := os.Getwd()
-	if len(args) > 1 {
-		worktree = args[1]
-	}
-
 	// Serialise: two runs landing at once each pass CI against a base the
 	// other is about to move, and the checkout ends up fast-forwarded to a
 	// tree neither of them tested.
@@ -602,7 +597,7 @@ func landPR(ctx context.Context, cfg config.Config, st *state.Store, args []stri
 			return waitChecks(ctx, cl, pr)
 		},
 	}
-	res, err := l.Land(ctx, pr, worktree)
+	res, err := l.Land(ctx, pr)
 	if err != nil {
 		return err
 	}

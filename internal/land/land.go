@@ -23,9 +23,9 @@ import (
 var (
 	// ErrConflict means the integration branch conflicts with the work.
 	ErrConflict = errors.New("integration branch conflicts with this branch")
-	// ErrResynced means the branch had fallen behind, the integration branch
-	// was merged into it cleanly and pushed, and no waiter was configured to
-	// see the checks through. Nothing failed: the pushed head needs its own
+	// ErrResynced means the branch had fallen behind, GitHub merged the
+	// integration branch into it cleanly, and no waiter was configured to see
+	// the checks through. Nothing failed: the pushed head needs its own
 	// green before it lands, and the caller waits for that its own way.
 	ErrResynced = errors.New("branch resynced with the integration branch; checks must pass again")
 	// ErrChecksAfterSync means CI failed once the branch was brought up to date.
@@ -55,6 +55,9 @@ type Lander struct {
 	Wait Waiter
 	// RunHook is optional; without it the install hook is skipped.
 	RunHook HookFunc
+	// Poll and PollLimit pace the wait for an update's merge commit to reach
+	// the branch. Zero means every 2 seconds for up to 30.
+	Poll, PollLimit time.Duration
 	// Required names the checks that must be green. Empty means "whatever the
 	// pull request reports, as long as none of it failed".
 	Required []string
@@ -85,41 +88,52 @@ type Result struct {
 // Callers must serialise: two runs landing at once each pass CI against a base
 // the other is about to move, and the local checkout ends up fast-forwarded to
 // a tree neither of them tested. Lock in the caller, around this whole call.
-func (l Lander) Land(ctx context.Context, pr int, worktree string) (Result, error) {
+//
+// Everything before the merge happens on the forge, not in a checkout: a
+// branch that has fallen behind is brought up to date by GitHub's own merge of
+// the integration branch into it, so landing needs no worktree of the branch
+// and nothing on this machine can disagree with what was pushed.
+func (l Lander) Land(ctx context.Context, pr int) (Result, error) {
 	res := Result{PR: pr}
-	wt := git.New(worktree)
+	integration := l.Cfg.Branches.Integration
 
-	if err := wt.Fetch(ctx); err != nil {
-		return res, fmt.Errorf("fetch in worktree: %w", err)
+	headSHA, err := l.Client.PRHeadSHA(ctx, pr)
+	if err != nil {
+		return res, fmt.Errorf("read head: %w", err)
 	}
-
-	integration := "origin/" + l.Cfg.Branches.Integration
 
 	// CI proves the branch works against the base it was cut from. If the
 	// integration branch has moved since, that proof is about a tree that no
 	// longer exists.
-	behind, err := wt.CommitsBetween(ctx, "HEAD", integration)
+	behind, err := l.Client.BehindBy(ctx, integration, headSHA)
 	if err != nil {
 		return res, fmt.Errorf("compare with %s: %w", integration, err)
 	}
 	if behind > 0 {
-		l.logf("branch is %d commits behind %s; merging it in", behind, integration)
-		if err := wt.Merge(ctx, integration); err != nil {
-			if errors.Is(err, git.ErrMergeConflict) {
+		l.logf("branch is %d commits behind %s; having GitHub merge it in", behind, integration)
+		if err := l.Client.UpdateBranch(ctx, pr, headSHA); err != nil {
+			if errors.Is(err, forge.ErrUpdateConflict) {
 				return res, ErrConflict
 			}
-			return res, fmt.Errorf("merge %s: %w", integration, err)
-		}
-		branch := branchOf(ctx, wt)
-		if err := wt.Push(ctx, "origin", branch); err != nil {
-			return res, fmt.Errorf("push resynced branch: %w", err)
+			// An update asked for on an earlier tick, or a push, can move the
+			// head between reading it and asking. That is the branch moving
+			// on, not a failure: its new head needs its own checks.
+			if now, herr := l.Client.PRHeadSHA(ctx, pr); herr == nil && now != headSHA {
+				res.Resynced = true
+				return res, ErrResynced
+			}
+			return res, fmt.Errorf("update the branch from %s: %w", integration, err)
 		}
 		res.Resynced = true
+		moved, err := l.awaitNewHead(ctx, pr, headSHA)
+		if err != nil {
+			return res, err
+		}
 
-		if l.Wait == nil {
+		if l.Wait == nil || !moved {
 			return res, ErrResynced
 		}
-		l.logf("pushed the merge; re-waiting on checks")
+		l.logf("updated; re-waiting on checks")
 		checks, err := l.Wait(ctx, pr)
 		if err != nil {
 			return res, fmt.Errorf("wait for checks: %w", err)
@@ -127,11 +141,9 @@ func (l Lander) Land(ctx context.Context, pr int, worktree string) (Result, erro
 		if !l.green(checks) {
 			return res, fmt.Errorf("%w: %v", ErrChecksAfterSync, forge.Failed(checks))
 		}
-	}
-
-	headSHA, err := wt.HeadSHA(ctx)
-	if err != nil {
-		return res, fmt.Errorf("read head: %w", err)
+		if headSHA, err = l.Client.PRHeadSHA(ctx, pr); err != nil {
+			return res, fmt.Errorf("read head: %w", err)
+		}
 	}
 	res.MergedSHA = headSHA
 
@@ -276,6 +288,41 @@ func (l Lander) ensureStanding(ctx context.Context, closes []int) (pr int, opene
 	return pr, true, nil
 }
 
+// awaitNewHead waits for GitHub to put the merge commit an update asked for on
+// the branch, and reports whether it arrived.
+//
+// The update API answers before the commit exists. Reading checks before the
+// head moves would read the old head's green, and a merge pinned to the old
+// head would land the very tree the update was for replacing.
+func (l Lander) awaitNewHead(ctx context.Context, pr int, old string) (bool, error) {
+	poll, limit := l.Poll, l.PollLimit
+	if poll == 0 {
+		poll = 2 * time.Second
+	}
+	if limit == 0 {
+		limit = 30 * time.Second
+	}
+	deadline := time.Now().Add(limit)
+	for {
+		head, err := l.Client.PRHeadSHA(ctx, pr)
+		if err != nil {
+			return false, fmt.Errorf("read head after the update: %w", err)
+		}
+		if head != old {
+			return true, nil
+		}
+		if time.Now().After(deadline) {
+			l.logf("the update has not reached the branch yet")
+			return false, nil
+		}
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(poll):
+		}
+	}
+}
+
 func (l Lander) green(checks []forge.Check) bool {
 	if len(l.Required) > 0 {
 		return forge.AllPassed(checks, l.Required...)
@@ -286,14 +333,6 @@ func (l Lander) green(checks []forge.Check) bool {
 		return false
 	}
 	return len(forge.Failed(checks)) == 0 && len(forge.Pending(checks)) == 0
-}
-
-func branchOf(ctx context.Context, r *git.Repo) string {
-	out, err := r.Run(ctx, "rev-parse", "--abbrev-ref", "HEAD")
-	if err != nil {
-		return ""
-	}
-	return out
 }
 
 func short(sha string) string {

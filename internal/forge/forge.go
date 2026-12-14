@@ -84,6 +84,9 @@ type Check struct {
 	Name   string
 	Passed bool
 	Done   bool
+	// Cancelled marks a check that stopped without a verdict: its job was
+	// cancelled, or its runner went away. It is never Passed.
+	Cancelled bool
 }
 
 // Errors a caller is expected to branch on.
@@ -97,6 +100,21 @@ var (
 	// agent would read review comments from one while landing work gated by
 	// the other, and choosing silently is how that stays invisible.
 	ErrManyStandingPRs = errors.New("more than one standing pull request")
+	// ErrUpdateConflict means the base branch does not merge cleanly into a
+	// pull request's head, so GitHub could not bring it up to date.
+	ErrUpdateConflict = errors.New("the base branch conflicts with the pull request")
+)
+
+// Mergeable is GitHub's answer to whether a pull request merges cleanly into
+// its base. GitHub works it out in the background, so a pull request whose
+// base just moved reads MergeableUnknown for a while.
+type Mergeable string
+
+// The answers GitHub gives.
+const (
+	MergeableClean    Mergeable = "MERGEABLE"
+	MergeableConflict Mergeable = "CONFLICTING"
+	MergeableUnknown  Mergeable = "UNKNOWN"
 )
 
 // AgentMarker is appended to every comment claudeflow or its agent writes, and
@@ -281,6 +299,31 @@ type Client interface {
 	DeleteBranch(ctx context.Context, branch string) error
 	// CreatePR opens a pull request and returns its number.
 	CreatePR(ctx context.Context, base, head, title, body string) (int, error)
+	// UpdateBranch has GitHub merge a pull request's base branch into its
+	// head, refusing if the head has moved away from wantSHA. It returns
+	// before the merge commit exists; ErrUpdateConflict when there would be a
+	// conflict.
+	UpdateBranch(ctx context.Context, number int, wantSHA string) error
+	// MergeableState reports whether a pull request merges cleanly.
+	MergeableState(ctx context.Context, number int) (Mergeable, error)
+	// RerunFailed re-runs the failed and cancelled jobs of every finished
+	// Actions workflow run on a commit, and returns how many workflow runs it
+	// re-ran. Checks from outside Actions are not re-run.
+	RerunFailed(ctx context.Context, sha string) (int, error)
+	// FailedLogs returns the end of the logs of the failed jobs in the
+	// Actions workflow runs on a commit, at most maxBytes of it.
+	FailedLogs(ctx context.Context, sha string, maxBytes int) (string, error)
+}
+
+// Cancelled reports the checks that stopped without a verdict.
+func Cancelled(checks []Check) []string {
+	var out []string
+	for _, c := range checks {
+		if c.Done && c.Cancelled {
+			out = append(out, c.Name)
+		}
+	}
+	return out
 }
 
 // AllPassed reports whether every required check is present and green.

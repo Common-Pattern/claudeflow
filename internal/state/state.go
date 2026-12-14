@@ -91,6 +91,17 @@ type Run struct {
 	PR int `json:"pr,omitempty"`
 	// Attempts counts how many times an agent has been sent at failing checks.
 	Attempts int `json:"attempts,omitempty"`
+	// Resolves counts how many times an agent has been sent to resolve a
+	// conflict with the integration branch. It has its own budget: a pull
+	// request that needed fixes has earned no fewer tries at a conflict that
+	// came from other work landing.
+	Resolves int `json:"resolves,omitempty"`
+	// RerunSHA is the head commit whose failed jobs claudeflow last re-ran
+	// itself, Reruns how many times it did at that commit, and RerunAt when it
+	// last asked.
+	RerunSHA string    `json:"rerunSHA,omitempty"`
+	Reruns   int       `json:"reruns,omitempty"`
+	RerunAt  time.Time `json:"rerunAt,omitzero"`
 	// Announced is the head commit last reported ready for review, so that a
 	// revision which changed nothing does not announce the same commit twice.
 	Announced string `json:"announced,omitempty"`

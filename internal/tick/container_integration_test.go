@@ -200,16 +200,8 @@ fi
 		t.Fatalf("Teardown: %v", err)
 	}
 
-	// Landing works from a checkout the supervisor makes for itself, at the
-	// branch as the sandboxes pushed it.
-	wt, err := e.landingWorktree(ctx, fix)
-	if err != nil {
-		t.Fatalf("landingWorktree: %v", err)
-	}
-	if got, want := sh(wt, "git", "rev-parse", "HEAD"), sh(origin, "git", "rev-parse", "claude/build-1"); got != want {
-		t.Errorf("landing checkout at %s, want origin's claude/build-1 at %s", got, want)
-	}
-	if author := sh(wt, "git", "log", "-1", "--format=%an"); author != "Operator" {
+	// The sandboxes pushed as the operator, from the identity in the checkout.
+	if author := sh(origin, "git", "log", "-1", "--format=%an", "claude/build-1"); author != "Operator" {
 		t.Errorf("commit author = %q, want the operator's identity from the checkout", author)
 	}
 }

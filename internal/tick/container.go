@@ -277,30 +277,6 @@ func (s containerSandbox) Busy(ctx context.Context, slot int) (bool, error) {
 	return s.p.SlotBusy(ctx, slot)
 }
 
-// landingWorktree gives landing a checkout of a run's branch as pushed, for a
-// run whose work happened somewhere the host cannot see.
-//
-// Landing merges the integration branch in when the pull request has fallen
-// behind, and pushes the result; that needs a checkout. This one belongs to
-// the supervisor alone — no agent ever runs in it — and is reset to the remote
-// branch every time, so nothing a previous landing left in it carries over.
-func (e Engine) landingWorktree(ctx context.Context, r state.Run) (string, error) {
-	if r.Branch == "" {
-		return "", fmt.Errorf("%s has no branch to land from", r.ID())
-	}
-	path := filepath.Join(e.Cfg.Paths.Worktrees, fmt.Sprintf("%s-%d-land", r.Kind, r.Ref))
-	if err := e.Repo.Fetch(ctx); err != nil {
-		return "", fmt.Errorf("fetch before landing: %w", err)
-	}
-	if err := e.ensureWorktree(ctx, path, r.Branch); err != nil {
-		return "", err
-	}
-	if _, err := git.New(path).Run(ctx, "reset", "--hard", "origin/"+r.Branch); err != nil {
-		return "", fmt.Errorf("reset the landing checkout to origin/%s: %w", r.Branch, err)
-	}
-	return path, nil
-}
-
 // githubToken finds the token a sandbox authenticates to GitHub with: the
 // environment's, or the one gh has stored for the operator.
 func githubToken(ctx context.Context) string {

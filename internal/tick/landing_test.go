@@ -59,7 +59,7 @@ func landingWorld(t *testing.T, attempts int) (Engine, *git.Repo, string) {
 
 	if err := e.Store.SaveRun(state.Run{
 		Kind: state.KindBuild, Ref: 7, PR: 200, Phase: state.PhaseAwaitingCI,
-		Attempts: attempts, Branch: branch, Worktree: wtPath, Started: time.Now(),
+		Attempts: attempts, Resolves: attempts, Branch: branch, Worktree: wtPath, Started: time.Now(),
 	}); err != nil {
 		t.Fatalf("SaveRun: %v", err)
 	}
@@ -68,23 +68,12 @@ func landingWorld(t *testing.T, attempts int) (Engine, *git.Repo, string) {
 
 func forgeOf(e Engine) *forge.Fake { return e.Client.(*forge.Fake) }
 
-// moveIntegration lands someone else's commit on preview, touching shared.txt
-// when conflict is true and another file otherwise.
-func moveIntegration(t *testing.T, checkout *git.Repo, conflict bool) {
-	t.Helper()
-	ctx := t.Context()
-	name := "other.txt"
-	if conflict {
-		name = "shared.txt"
-	}
-	if err := os.WriteFile(filepath.Join(checkout.Root, name), []byte("integration side"), 0o644); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-	for _, args := range [][]string{{"add", name}, {"commit", "-q", "-m", "someone else landed"}, {"push", "-q", "origin", "preview"}} {
-		if _, err := checkout.Run(ctx, args...); err != nil {
-			t.Fatalf("git %s: %v", strings.Join(args, " "), err)
-		}
-	}
+// moveIntegration has the integration branch move past pull request #200, as
+// GitHub would report it: behind, and conflicting when conflict is true.
+func moveIntegration(f *forge.Fake, conflict bool) {
+	f.HeadSHA[200] = "feature"
+	f.Behind["feature"] = 1
+	f.Conflicting[200] = conflict
 }
 
 // A green pull request that conflicts with the integration branch is not a
@@ -92,11 +81,11 @@ func moveIntegration(t *testing.T, checkout *git.Repo, conflict bool) {
 // with "integration branch conflicts with this branch"; the run now stays
 // parked and an agent is sent to merge and resolve, as for red checks.
 func TestConflictOnLandingDoesNotBlockTheIssue(t *testing.T) {
-	e, checkout, _ := landingWorld(t, 0)
+	e, _, _ := landingWorld(t, 0)
 	f := forgeOf(e)
 	f.AddIssue(7, time.Now(), e.Cfg.Labels.Queued, e.Cfg.Labels.Working)
 	f.ChecksBy[200] = green()
-	moveIntegration(t, checkout, true)
+	moveIntegration(f, true)
 
 	if err := e.advanceAwaitingCI(t.Context()); err != nil {
 		t.Fatalf("advance: %v", err)
@@ -116,12 +105,12 @@ func TestConflictOnLandingDoesNotBlockTheIssue(t *testing.T) {
 
 // After the attempt cap a conflict is handed to the operator, saying so.
 func TestConflictOnLandingGivesUpAfterTheCap(t *testing.T) {
-	e, checkout, _ := landingWorld(t, 3)
+	e, _, _ := landingWorld(t, 3)
 	e.Cfg.Limits.FixAttempts = 3
 	f := forgeOf(e)
 	f.AddIssue(7, time.Now(), e.Cfg.Labels.Queued, e.Cfg.Labels.Working)
 	f.ChecksBy[200] = green()
-	moveIntegration(t, checkout, true)
+	moveIntegration(f, true)
 
 	if err := e.advanceAwaitingCI(t.Context()); err != nil {
 		t.Fatalf("advance: %v", err)
@@ -138,15 +127,15 @@ func TestConflictOnLandingGivesUpAfterTheCap(t *testing.T) {
 	}
 }
 
-// A branch that is merely behind is merged up and pushed, and the run goes on
+// A branch that is merely behind is brought up to date, and the run goes on
 // waiting for the new head's checks. It used to push the merge and then fail
 // the landing with "no CI waiter is configured".
 func TestBehindBranchIsResyncedAndWaitsAgain(t *testing.T) {
-	e, checkout, wtPath := landingWorld(t, 0)
+	e, _, _ := landingWorld(t, 0)
 	f := forgeOf(e)
 	f.AddIssue(7, time.Now(), e.Cfg.Labels.Queued, e.Cfg.Labels.Working)
 	f.ChecksBy[200] = green()
-	moveIntegration(t, checkout, false)
+	moveIntegration(f, false)
 
 	if err := e.advanceAwaitingCI(t.Context()); err != nil {
 		t.Fatalf("advance: %v", err)
@@ -162,9 +151,8 @@ func TestBehindBranchIsResyncedAndWaitsAgain(t *testing.T) {
 	if len(runs) != 1 || !runs[0].InPhase(state.PhaseAwaitingCI) {
 		t.Fatalf("runs = %v, want the run still waiting on checks", runs)
 	}
-	wt := git.New(wtPath)
-	if ok, err := wt.IsAncestor(t.Context(), "origin/preview", "origin/claude/build-7"); err != nil || !ok {
-		t.Errorf("pushed branch does not contain preview: %v, %v", ok, err)
+	if !slices.Equal(f.Updated, []int{200}) {
+		t.Errorf("updated %v, want #200 brought up to date on GitHub", f.Updated)
 	}
 }
 

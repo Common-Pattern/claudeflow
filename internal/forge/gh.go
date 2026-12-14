@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os/exec"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -433,7 +435,10 @@ func (g *GH) Checks(ctx context.Context, number int) ([]Check, error) {
 	out := make([]Check, 0, len(gcs))
 	for _, c := range gcs {
 		done := c.Bucket != "pending"
-		out = append(out, Check{Name: c.Name, Passed: c.Bucket == "pass" || c.Bucket == "skipping", Done: done})
+		out = append(out, Check{
+			Name: c.Name, Passed: c.Bucket == "pass" || c.Bucket == "skipping", Done: done,
+			Cancelled: c.Bucket == "cancel",
+		})
 	}
 	return out, nil
 }
@@ -643,4 +648,134 @@ func (g *GH) PRForBranch(ctx context.Context, branch string) (int, error) {
 		return 0, nil
 	}
 	return nums[0], nil
+}
+
+// UpdateBranch implements Client.
+//
+// This is the API behind GitHub's Update branch button: the merge happens on
+// the server, as a merge commit, so it needs no checkout and rewrites nothing
+// already pushed. expected_head_sha makes it refuse rather than merge into a
+// head an agent has just moved.
+func (g *GH) UpdateBranch(ctx context.Context, number int, wantSHA string) error {
+	args := []string{"api", "--method", "PUT",
+		fmt.Sprintf("repos/%s/pulls/%d/update-branch", g.Repo, number)}
+	if wantSHA != "" {
+		args = append(args, "-f", "expected_head_sha="+wantSHA)
+	}
+	_, err := g.run(ctx, args...)
+	if err != nil && strings.Contains(strings.ToLower(err.Error()), "conflict") {
+		return fmt.Errorf("%w: %w", ErrUpdateConflict, err)
+	}
+	return err
+}
+
+// MergeableState implements Client.
+func (g *GH) MergeableState(ctx context.Context, number int) (Mergeable, error) {
+	raw, err := g.run(ctx, "pr", "view", strconv.Itoa(number), "--repo", g.Repo,
+		"--json", "mergeable", "--jq", ".mergeable")
+	if err != nil {
+		return "", err
+	}
+	return Mergeable(strings.TrimSpace(string(raw))), nil
+}
+
+// rerunnable selects the finished workflow runs on a commit that did not
+// succeed: the ones whose failed jobs can be re-run.
+const rerunnable = `.workflow_runs[] | select(.status == "completed" and ` +
+	`(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out" or .conclusion == "startup_failure")) | .id`
+
+func (g *GH) failedRuns(ctx context.Context, sha string) ([]string, error) {
+	raw, err := g.run(ctx, "api", fmt.Sprintf("repos/%s/actions/runs?head_sha=%s&per_page=100", g.Repo, sha),
+		"--jq", rerunnable)
+	if err != nil {
+		return nil, err
+	}
+	return strings.Fields(string(raw)), nil
+}
+
+// RerunFailed implements Client.
+func (g *GH) RerunFailed(ctx context.Context, sha string) (int, error) {
+	ids, err := g.failedRuns(ctx, sha)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	var errs []error
+	for _, id := range ids {
+		if _, err := g.run(ctx, "api", "--method", "POST",
+			fmt.Sprintf("repos/%s/actions/runs/%s/rerun-failed-jobs", g.Repo, id)); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		n++
+	}
+	return n, errors.Join(errs...)
+}
+
+// FailedLogs implements Client.
+func (g *GH) FailedLogs(ctx context.Context, sha string, maxBytes int) (string, error) {
+	ids, err := g.failedRuns(ctx, sha)
+	if err != nil {
+		return "", err
+	}
+	if len(ids) == 0 {
+		return "", nil
+	}
+	per := maxBytes / len(ids)
+	var b strings.Builder
+	for _, id := range ids {
+		raw, err := g.run(ctx, "run", "view", id, "--repo", g.Repo, "--log-failed")
+		if err != nil {
+			continue
+		}
+		b.WriteString(excerpt(cleanLog(string(raw)), per))
+	}
+	return b.String(), nil
+}
+
+// ansi matches colour codes, raw or as the caret notation gh prints them in.
+var ansi = regexp.MustCompile(`(\x1b|\^\[)\[[0-9;]*[A-Za-z]`)
+
+// timestamp matches the ISO time Actions puts at the start of each log line.
+var timestamp = regexp.MustCompile(`(?m)\t\d{4}-\d\d-\d\dT[\d:.]+Z `)
+
+// unknownStep is what gh prints for the step of a job whose step names it
+// could not match, which is most of them.
+var unknownStep = regexp.MustCompile(`(?m)\tUNKNOWN STEP\t`)
+
+// cleanLog strips colour codes, per-line timestamps and gh's placeholder step
+// names, which a reader does not need and which cost a third of every line.
+func cleanLog(s string) string {
+	s = ansi.ReplaceAllString(s, "")
+	s = timestamp.ReplaceAllString(s, "\t")
+	return unknownStep.ReplaceAllString(s, "\t")
+}
+
+// excerpt keeps at most n bytes of a failed job's log: the lines leading up to
+// its last error, where the failure is, rather than the end, which is the
+// runner tidying up after it.
+func excerpt(s string, n int) string {
+	lines := strings.Split(s, "\n")
+	last := -1
+	for i, l := range lines {
+		if strings.Contains(l, "##[error]") {
+			last = i
+		}
+	}
+	if last >= 0 {
+		s = strings.Join(lines[:last+1], "\n") + "\n"
+	}
+	return tailBytes(s, n)
+}
+
+// tailBytes keeps the last n bytes of s, starting at a line boundary.
+func tailBytes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	s = s[len(s)-n:]
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[i+1:]
+	}
+	return s
 }

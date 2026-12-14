@@ -6,6 +6,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Common-Pattern/claudeflow/internal/git"
 	"github.com/Common-Pattern/claudeflow/internal/runner"
 	"github.com/Common-Pattern/claudeflow/internal/state"
 )
@@ -19,6 +20,7 @@ func (s localSandbox) Launch(ctx context.Context, l Launch) (state.Run, error) {
 	e, r := s.e, l.Run
 	if r.Kind.HoldsSlot() {
 		if l.Resume {
+			e.catchUp(ctx, r)
 			if err := e.stackUp(ctx, r.Slot, r.Worktree, r.Branch, r.ID()); err != nil {
 				return r, err
 			}
@@ -127,4 +129,23 @@ func (e Engine) stackUp(ctx context.Context, slot int, worktree, branch, id stri
 		return fmt.Errorf("stack did not become ready: %w", err)
 	}
 	return nil
+}
+
+// catchUp fast-forwards a parked run's worktree to its branch as pushed.
+//
+// While a run waits on its checks, GitHub may merge the integration branch
+// into its branch (see updateBehind). The worktree on the host knows nothing
+// of that, and an agent resumed in it would build on the old head and have its
+// push refused.
+func (e Engine) catchUp(ctx context.Context, r state.Run) {
+	if r.Worktree == "" || r.Branch == "" {
+		return
+	}
+	if err := e.Repo.Fetch(ctx); err != nil {
+		e.logf("%s: fetch before resuming: %v", r.ID(), err)
+		return
+	}
+	if err := git.New(r.Worktree).FastForward(ctx, "origin/"+r.Branch); err != nil {
+		e.logf("%s: could not bring the worktree up to origin/%s: %v", r.ID(), r.Branch, err)
+	}
 }

@@ -1,13 +1,16 @@
 ---
 name: claudeflow-resolve
-description: The pipeline for an unattended run sent at a green pull request that conflicts with the integration branch — merge the integration branch in, resolve the conflicts, verify, push, and stop. Invoked by claudeflow; not for interactive use.
+description: The pipeline for an unattended run sent at a pull request that conflicts with the integration branch — merge the integration branch in, resolve the conflicts, verify, push, and stop. Invoked by claudeflow; not for interactive use.
 ---
 
 # Unattended conflict resolution run
 
-A pull request you opened passed its checks, but when claudeflow went to land
-it, the integration branch had moved on and no longer merges cleanly with it.
-Merge the integration branch in, resolve the conflicts, and stop.
+A pull request you opened no longer merges cleanly with the integration branch:
+other work landed after it was cut. claudeflow found out when it tried to bring
+the branch up to date, which it does as soon as anything lands, so its checks
+may not have finished, or may never have run — GitHub runs none on a pull
+request that conflicts. Merge the integration branch in, resolve the
+conflicts, and stop.
 
 | variable | meaning |
 |---|---|

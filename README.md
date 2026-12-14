@@ -8,12 +8,22 @@ integration branch when they are green (or, with `merge: human`, leaves it for
 you to review and revises it on your comments), and sends a fresh agent at the
 failure when they are not.
 
-A green pull request that has fallen behind the integration branch is brought
-up to date before it merges. When the integration branch merges in cleanly,
-claudeflow pushes the merge and waits for the new head's checks. When it
-conflicts, claudeflow sends an agent to merge it in, resolve the conflicts and
-push, and then waits for the checks again. Conflicts and red checks share the
-`fixAttempts` budget.
+A pull request that has fallen behind the integration branch is brought up to
+date before it merges. claudeflow does not wait for that: as soon as anything
+lands, every other pull request waiting on its checks that is now behind is
+updated through GitHub's own **Update branch** (a merge commit, made on
+GitHub), so its checks restart against the base it will merge into. One that
+conflicts, or that was opened conflicting and so never ran any checks, gets an
+agent sent to merge the integration branch in, resolve the conflicts and push.
+Landing still re-checks: a green pull request that is behind is updated and
+waits for its new head's checks before it merges.
+
+Red checks are re-run before any agent is sent. A failure gets one re-run of
+its failed jobs per head commit, and checks that were cancelled, which is a
+runner going away rather than the code, get up to three. Only a failure that
+survives its re-run starts a fix run, and that run is handed the end of the
+failed jobs' logs. Re-runs cost no attempt; fix runs and resolve runs each
+have their own `fixAttempts` budget.
 
 That split is deliberate. Waiting on CI is ten or twenty minutes of an
 environment and a model session spent polling, and it is the step an agent is
@@ -360,9 +370,10 @@ limits:
   # capacity is shared with the operator's own sessions, so a run that retries
   # straight into a limit takes capacity from the person it is working for.
   rateLimitBackoff: 1h
-  # How many times an agent is sent at failing checks, or at a conflict with
-  # the integration branch, before the issue is blocked and the branch left
-  # for a human.
+  # How many times an agent is sent at failing checks, and separately how many
+  # times at a conflict with the integration branch, before the issue is
+  # blocked and the branch left for a human. claudeflow's own re-runs of
+  # failed jobs do not count.
   fixAttempts: 3
 
 slots:

@@ -179,7 +179,11 @@ func (e Engine) mergedByHuman(ctx context.Context, r state.Run) error {
 		}
 	}
 	e.deleteMergedBranch(ctx, r)
-	return e.finishRun(ctx, r, e.Cfg.Labels.Landed, body)
+	if err := e.finishRun(ctx, r, e.Cfg.Labels.Landed, body); err != nil {
+		return err
+	}
+	e.updateBehind(ctx, r.PR)
+	return nil
 }
 
 // revisionOwed reports whether the operator has spoken since the pull request

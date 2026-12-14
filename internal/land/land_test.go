@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Common-Pattern/claudeflow/internal/config"
 	"github.com/Common-Pattern/claudeflow/internal/forge"
@@ -96,18 +96,19 @@ func lander(w world, f *forge.Fake) Lander {
 func TestLandMergesAndSyncsTheCheckout(t *testing.T) {
 	w := newWorld(t)
 	f := forge.NewFake()
+	f.HeadSHA[7] = "abc"
 	f.ChecksBy[7] = greenChecks()
 	f.Standing = []int{238}
 
-	res, err := lander(w, f).Land(t.Context(), 7, w.worktree)
+	res, err := lander(w, f).Land(t.Context(), 7)
 	if err != nil {
 		t.Fatalf("Land: %v", err)
 	}
 	if len(f.Merged) != 1 || f.Merged[0] != 7 {
 		t.Errorf("Merged = %v, want [7]", f.Merged)
 	}
-	if res.MergedSHA == "" {
-		t.Error("Result.MergedSHA is empty")
+	if res.MergedSHA != "abc" {
+		t.Errorf("Result.MergedSHA = %q, want the pull request's head", res.MergedSHA)
 	}
 }
 
@@ -124,7 +125,7 @@ func TestLandFastForwardsTheLocalCheckout(t *testing.T) {
 	f.ChecksBy[7] = greenChecks()
 	f.Standing = []int{238}
 
-	if _, err := lander(w, f).Land(t.Context(), 7, w.worktree); err != nil {
+	if _, err := lander(w, f).Land(t.Context(), 7); err != nil {
 		t.Fatalf("Land: %v", err)
 	}
 	after := run(t, w.checkout, "rev-parse", "HEAD")
@@ -140,7 +141,7 @@ func TestLandRefusesWhenAChecksIsFailing(t *testing.T) {
 		{Name: "Unit Tests", Done: true, Passed: false},
 		{Name: "Lint", Done: true, Passed: true},
 	}
-	_, err := lander(w, f).Land(t.Context(), 7, w.worktree)
+	_, err := lander(w, f).Land(t.Context(), 7)
 	if !errors.Is(err, ErrChecksNotGreen) {
 		t.Fatalf("err = %v, want ErrChecksNotGreen", err)
 	}
@@ -156,7 +157,7 @@ func TestLandRefusesWhenAChecksIsStillRunning(t *testing.T) {
 		{Name: "Unit Tests", Done: false},
 		{Name: "Lint", Done: true, Passed: true},
 	}
-	_, err := lander(w, f).Land(t.Context(), 7, w.worktree)
+	_, err := lander(w, f).Land(t.Context(), 7)
 	if !errors.Is(err, ErrChecksNotGreen) {
 		t.Fatalf("err = %v, want ErrChecksNotGreen", err)
 	}
@@ -172,7 +173,7 @@ func TestLandRefusesWhenARequiredCheckIsAbsent(t *testing.T) {
 	f := forge.NewFake()
 	f.ChecksBy[7] = []forge.Check{{Name: "Vercel", Done: true, Passed: true}}
 
-	_, err := lander(w, f).Land(t.Context(), 7, w.worktree)
+	_, err := lander(w, f).Land(t.Context(), 7)
 	if !errors.Is(err, ErrChecksNotGreen) {
 		t.Fatalf("err = %v, want ErrChecksNotGreen", err)
 	}
@@ -187,49 +188,63 @@ func TestLandRefusesWhenThereAreNoChecksAtAll(t *testing.T) {
 	l := lander(w, f)
 	l.Required = nil // fall back to "nothing failed or pending"
 
-	_, err := l.Land(t.Context(), 7, w.worktree)
+	_, err := l.Land(t.Context(), 7)
 	if !errors.Is(err, ErrChecksNotGreen) {
 		t.Errorf("err = %v, want ErrChecksNotGreen; no checks is not evidence of anything", err)
 	}
 }
 
+// behind sets pull request 7 up as having fallen behind the integration
+// branch: GitHub's compare reports base commits its head does not have.
+func behind(f *forge.Fake) {
+	f.HeadSHA[7] = "abc"
+	f.Behind["abc"] = 2
+}
+
+func fastLander(w world, f *forge.Fake) Lander {
+	l := lander(w, f)
+	l.Poll, l.PollLimit = time.Millisecond, 50*time.Millisecond
+	return l
+}
+
 func TestLandResyncsAndRewaitsWhenBehind(t *testing.T) {
 	w := newWorld(t)
-	// Move the integration branch on, so the feature branch falls behind.
-	run(t, w.checkout, "commit", "--allow-empty", "-m", "someone else landed")
-	run(t, w.checkout, "push", "origin", "preview")
-
 	f := forge.NewFake()
+	behind(f)
 	f.ChecksBy[7] = greenChecks()
 	f.Standing = []int{238}
 
 	waited := 0
-	l := lander(w, f)
+	l := fastLander(w, f)
 	l.Wait = func(context.Context, int) ([]forge.Check, error) { waited++; return greenChecks(), nil }
 
-	res, err := l.Land(t.Context(), 7, w.worktree)
+	res, err := l.Land(t.Context(), 7)
 	if err != nil {
 		t.Fatalf("Land: %v", err)
 	}
 	if !res.Resynced {
 		t.Error("Result.Resynced = false, want true")
 	}
+	if !slices.Equal(f.Updated, []int{7}) {
+		t.Errorf("Updated = %v, want [7]: the branch is brought up to date on GitHub", f.Updated)
+	}
 	if waited != 1 {
 		t.Errorf("waited %d times, want 1 — CI must re-run against the moved base", waited)
+	}
+	if res.MergedSHA == "abc" {
+		t.Error("merged the head from before the update")
 	}
 }
 
 // The supervisor has no waiter: it already polls checks once a tick. A clean
-// re-sync is pushed and handed back as ErrResynced, not reported as a failure,
-// and nothing merges until the pushed head has its own green.
+// re-sync is handed back as ErrResynced, not reported as a failure, and
+// nothing merges until the updated head has its own green.
 func TestLandWithoutAWaiterReturnsErrResynced(t *testing.T) {
 	w := newWorld(t)
-	run(t, w.checkout, "commit", "--allow-empty", "-m", "someone else landed")
-	run(t, w.checkout, "push", "origin", "preview")
-
 	f := forge.NewFake()
+	behind(f)
 	f.ChecksBy[7] = greenChecks()
-	res, err := lander(w, f).Land(t.Context(), 7, w.worktree)
+	res, err := fastLander(w, f).Land(t.Context(), 7)
 	if !errors.Is(err, ErrResynced) {
 		t.Fatalf("err = %v, want ErrResynced", err)
 	}
@@ -239,19 +254,14 @@ func TestLandWithoutAWaiterReturnsErrResynced(t *testing.T) {
 	if len(f.Merged) != 0 {
 		t.Error("merged a re-synced head before its checks ran")
 	}
-	if local, remote := run(t, w.worktree, "rev-parse", "HEAD"), run(t, w.worktree, "rev-parse", "origin/claude/issue-1"); local != remote {
-		t.Errorf("re-sync not pushed: local %s, origin %s", local, remote)
-	}
 }
 
 func TestLandReportsChecksFailingAfterResync(t *testing.T) {
 	w := newWorld(t)
-	run(t, w.checkout, "commit", "--allow-empty", "-m", "moved on")
-	run(t, w.checkout, "push", "origin", "preview")
-
 	f := forge.NewFake()
+	behind(f)
 	f.ChecksBy[7] = greenChecks()
-	l := lander(w, f)
+	l := fastLander(w, f)
 	l.Wait = func(context.Context, int) ([]forge.Check, error) {
 		return []forge.Check{
 			{Name: "Unit Tests", Done: true, Passed: false},
@@ -259,7 +269,7 @@ func TestLandReportsChecksFailingAfterResync(t *testing.T) {
 		}, nil
 	}
 
-	_, err := l.Land(t.Context(), 7, w.worktree)
+	_, err := l.Land(t.Context(), 7)
 	if !errors.Is(err, ErrChecksAfterSync) {
 		t.Fatalf("err = %v, want ErrChecksAfterSync", err)
 	}
@@ -270,28 +280,47 @@ func TestLandReportsChecksFailingAfterResync(t *testing.T) {
 
 func TestLandReportsAConflict(t *testing.T) {
 	w := newWorld(t)
-	// Both branches touch the same file differently.
-	writeAndCommit(t, w.checkout, "shared.txt", "integration side")
-	run(t, w.checkout, "push", "origin", "preview")
-	writeAndCommit(t, w.worktree, "shared.txt", "feature side")
-
 	f := forge.NewFake()
+	behind(f)
+	f.Conflicting[7] = true
 	f.ChecksBy[7] = greenChecks()
-	l := lander(w, f)
+	l := fastLander(w, f)
 	l.Wait = func(context.Context, int) ([]forge.Check, error) { return greenChecks(), nil }
 
-	_, err := l.Land(t.Context(), 7, w.worktree)
+	_, err := l.Land(t.Context(), 7)
 	if !errors.Is(err, ErrConflict) {
 		t.Fatalf("err = %v, want ErrConflict", err)
 	}
 	if len(f.Merged) != 0 {
 		t.Error("merged despite a conflict")
 	}
-	// The worktree must be usable afterwards, not left mid-merge.
-	if status := run(t, w.worktree, "status", "--porcelain"); status != "" {
-		t.Errorf("worktree left dirty after the conflict:\n%s", status)
+}
+
+// GitHub accepts an update before its merge commit exists. If the head has not
+// moved by the time the wait runs out, the run waits on its next tick rather
+// than reading the old head's checks as the new head's.
+func TestLandDoesNotMergeWhileAnUpdateIsInFlight(t *testing.T) {
+	w := newWorld(t)
+	f := &stuckHead{Fake: forge.NewFake()}
+	behind(f.Fake)
+	f.ChecksBy[7] = greenChecks()
+	l := fastLander(w, f.Fake)
+	l.Client = f
+	l.Wait = func(context.Context, int) ([]forge.Check, error) { return greenChecks(), nil }
+
+	_, err := l.Land(t.Context(), 7)
+	if !errors.Is(err, ErrResynced) {
+		t.Fatalf("err = %v, want ErrResynced", err)
+	}
+	if len(f.Merged) != 0 {
+		t.Error("merged the stale head while the update was still in flight")
 	}
 }
+
+// stuckHead accepts an update but never moves the head.
+type stuckHead struct{ *forge.Fake }
+
+func (stuckHead) UpdateBranch(context.Context, int, string) error { return nil }
 
 func TestLandOpensTheStandingPRWhenMissing(t *testing.T) {
 	w := newWorld(t)
@@ -299,7 +328,7 @@ func TestLandOpensTheStandingPRWhenMissing(t *testing.T) {
 	f.ChecksBy[7] = greenChecks()
 	// No standing PR.
 
-	res, err := lander(w, f).Land(t.Context(), 7, w.worktree)
+	res, err := lander(w, f).Land(t.Context(), 7)
 	if err != nil {
 		t.Fatalf("Land: %v", err)
 	}
@@ -314,7 +343,7 @@ func TestLandLeavesAnExistingStandingPRAlone(t *testing.T) {
 	f.ChecksBy[7] = greenChecks()
 	f.Standing = []int{238}
 
-	res, err := lander(w, f).Land(t.Context(), 7, w.worktree)
+	res, err := lander(w, f).Land(t.Context(), 7)
 	if err != nil {
 		t.Fatalf("Land: %v", err)
 	}
@@ -334,7 +363,7 @@ func TestLandSkipsStandingPRForSingleBranchProjects(t *testing.T) {
 	l := lander(w, f)
 	l.Cfg.Branches = config.Branches{Base: "preview", Integration: "preview"}
 
-	res, err := l.Land(t.Context(), 7, w.worktree)
+	res, err := l.Land(t.Context(), 7)
 	if err != nil {
 		t.Fatalf("Land: %v", err)
 	}
@@ -354,7 +383,7 @@ func TestLandRunsTheInstallHookAfterFastForward(t *testing.T) {
 	l.Cfg.Hooks.Install = "true"
 	l.RunHook = func(context.Context, string) error { ran++; return nil }
 
-	if _, err := l.Land(t.Context(), 7, w.worktree); err != nil {
+	if _, err := l.Land(t.Context(), 7); err != nil {
 		t.Fatalf("Land: %v", err)
 	}
 	if ran != 1 {
@@ -374,7 +403,7 @@ func TestLandReportsALocalDivergence(t *testing.T) {
 	f.ChecksBy[7] = greenChecks()
 	f.Standing = []int{238}
 
-	_, err := lander(w, f).Land(t.Context(), 7, w.worktree)
+	_, err := lander(w, f).Land(t.Context(), 7)
 	if !errors.Is(err, ErrLocalDiverged) {
 		t.Fatalf("err = %v, want ErrLocalDiverged", err)
 	}
@@ -382,20 +411,6 @@ func TestLandReportsALocalDivergence(t *testing.T) {
 	if len(f.Merged) != 1 {
 		t.Errorf("Merged = %v, want the merge to have gone through before the sync failed", f.Merged)
 	}
-}
-
-func writeAndCommit(t *testing.T, dir, name, body string) {
-	t.Helper()
-	path := filepath.Join(dir, name)
-	if err := writeFile(path, body); err != nil {
-		t.Fatalf("write %s: %v", path, err)
-	}
-	run(t, dir, "add", name)
-	run(t, dir, "commit", "-m", "touch "+name)
-}
-
-func writeFile(path, body string) error {
-	return os.WriteFile(path, []byte(body), 0o644)
 }
 
 // GitHub closes an issue only when a pull request merges into the default
@@ -410,7 +425,7 @@ func TestLandCarriesClosingRefsToTheStandingPR(t *testing.T) {
 	f.Bodies[7] = "## Summary\n\nfixed the thing\n\nCloses #192"
 	f.Bodies[238] = "preview → main"
 
-	res, err := lander(w, f).Land(t.Context(), 7, w.worktree)
+	res, err := lander(w, f).Land(t.Context(), 7)
 	if err != nil {
 		t.Fatalf("Land: %v", err)
 	}
@@ -437,7 +452,7 @@ func TestLandAccumulatesClosingRefsAcrossLandings(t *testing.T) {
 	}{{7, 192}, {8, 193}} {
 		f.ChecksBy[tc.pr] = greenChecks()
 		f.Bodies[tc.pr] = fmt.Sprintf("Closes #%d", tc.issue)
-		if _, err := lander(w, f).Land(t.Context(), tc.pr, w.worktree); err != nil {
+		if _, err := lander(w, f).Land(t.Context(), tc.pr); err != nil {
 			t.Fatalf("Land #%d: %v", tc.pr, err)
 		}
 	}
@@ -455,7 +470,7 @@ func TestLandWithNoClosingRefLeavesTheStandingBodyAlone(t *testing.T) {
 	f.Bodies[7] = "## Summary\n\nno issue reference here"
 	f.Bodies[238] = "preview → main"
 
-	if _, err := lander(w, f).Land(t.Context(), 7, w.worktree); err != nil {
+	if _, err := lander(w, f).Land(t.Context(), 7); err != nil {
 		t.Fatalf("Land: %v", err)
 	}
 	if f.Bodies[238] != "preview → main" {
@@ -470,7 +485,7 @@ func TestLandOpensStandingPRWithClosingRefs(t *testing.T) {
 	f.ChecksBy[7] = greenChecks()
 	f.Bodies[7] = "Closes #192"
 
-	res, err := lander(w, f).Land(t.Context(), 7, w.worktree)
+	res, err := lander(w, f).Land(t.Context(), 7)
 	if err != nil {
 		t.Fatalf("Land: %v", err)
 	}
@@ -494,7 +509,7 @@ func TestLandCarriesClosingRefsEvenWhenTheCheckoutDiverged(t *testing.T) {
 	f.Standing = []int{238}
 	f.Bodies[7] = "Closes #192"
 
-	res, err := lander(w, f).Land(t.Context(), 7, w.worktree)
+	res, err := lander(w, f).Land(t.Context(), 7)
 	if !errors.Is(err, ErrLocalDiverged) {
 		t.Fatalf("err = %v, want ErrLocalDiverged", err)
 	}

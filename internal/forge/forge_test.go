@@ -2,6 +2,7 @@ package forge
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -201,5 +202,27 @@ func TestFakeMergeChecksHead(t *testing.T) {
 	}
 	if len(f.Merged) != 1 || f.Merged[0] != 5 {
 		t.Errorf("Merged = %v, want [5]", f.Merged)
+	}
+}
+
+func TestCleanLog(t *testing.T) {
+	in := "Unit Tests\tUNKNOWN STEP\t2026-12-12T08:41:50.1234567Z ^[[36;1mpnpm test^[[0m\n" +
+		"Unit Tests\tRun tests\t2026-12-12T08:41:51.0000000Z \x1b[31mFAIL\x1b[0m a.test.ts\n"
+	want := "Unit Tests\tpnpm test\nUnit Tests\tRun tests\tFAIL a.test.ts\n"
+	if got := cleanLog(in); got != want {
+		t.Errorf("cleanLog =\n%q\nwant\n%q", got, want)
+	}
+}
+
+// The end of a failed job's log is the runner tidying up. The failure is just
+// before the last error line.
+func TestExcerptEndsAtTheLastError(t *testing.T) {
+	in := "setup\nFAIL a.test.ts\n##[error]Process completed with exit code 1.\nPost job cleanup.\nCleaning up orphan processes\n"
+	got := excerpt(in, 1000)
+	if strings.Contains(got, "cleanup") || !strings.Contains(got, "FAIL a.test.ts") {
+		t.Errorf("excerpt = %q, want it to end at the error", got)
+	}
+	if got := excerpt("one\ntwo\nthree\n", 8); got != "three\n" {
+		t.Errorf("excerpt with no error = %q, want the tail on a line boundary", got)
 	}
 }

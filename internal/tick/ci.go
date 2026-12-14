@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/Common-Pattern/claudeflow/internal/forge"
 	"github.com/Common-Pattern/claudeflow/internal/land"
@@ -58,6 +59,12 @@ func (e Engine) advanceOne(ctx context.Context, r state.Run) error {
 		return fmt.Errorf("read checks on #%d: %w", r.PR, err)
 	}
 	if len(checks) == 0 {
+		// GitHub runs no pull_request workflow on a pull request that
+		// conflicts with its base, so one opened conflicting would wait here
+		// for checks that never come.
+		if m, err := e.Client.MergeableState(ctx, r.PR); err == nil && m == forge.MergeableConflict {
+			return e.handleConflict(ctx, r)
+		}
 		// No checks yet is not evidence of anything. In particular it is not
 		// "green": a merge here would land before CI was ever scheduled.
 		e.logf("%s: no checks reported on #%d yet", r.ID(), r.PR)
@@ -69,7 +76,7 @@ func (e Engine) advanceOne(ctx context.Context, r state.Run) error {
 	}
 
 	if failed := forge.Failed(checks); len(failed) > 0 {
-		return e.handleRedCI(ctx, r, failed)
+		return e.handleRedCI(ctx, r, checks)
 	}
 	if e.Cfg.HumanMerges() {
 		return e.readyForReview(ctx, r)
@@ -91,20 +98,12 @@ func (e Engine) landRun(ctx context.Context, r state.Run) error {
 		Cfg: e.Cfg, Client: e.Client, Repo: e.Repo, Log: e.Log,
 		Required: e.Cfg.RequiredChecks,
 	}
-	worktree := r.Worktree
-	if worktree == "" {
-		// A sandboxed run's checkout was inside its container, which is gone.
-		if worktree, err = e.landingWorktree(ctx, r); err != nil {
-			e.logf("%s: could not prepare a checkout to land #%d from: %v", r.ID(), r.PR, err)
-			return err
-		}
-	}
-	res, err := l.Land(ctx, r.PR, worktree)
+	res, err := l.Land(ctx, r.PR)
 	switch {
 	case errors.Is(err, land.ErrResynced):
-		// The merge of the integration branch is pushed. Its head has no
+		// GitHub merged the integration branch in. The new head has no
 		// checks yet, and this run goes on waiting for them like any other.
-		e.logf("%s: #%d was behind %s; merged it in and pushed, waiting on checks again", r.ID(), r.PR, e.Cfg.Branches.Integration)
+		e.logf("%s: #%d was behind %s; GitHub merged it in, waiting on checks again", r.ID(), r.PR, e.Cfg.Branches.Integration)
 		return nil
 	case errors.Is(err, land.ErrConflict):
 		return e.handleConflict(ctx, r)
@@ -119,7 +118,55 @@ func (e Engine) landRun(ctx context.Context, r state.Run) error {
 	if len(res.Closes) > 0 && res.StandingPR != 0 {
 		body += fmt.Sprintf("\n\nThe standing pull request will close this issue when it merges into `%s`.", e.Cfg.Branches.Base)
 	}
-	return e.finishRun(ctx, r, e.Cfg.Labels.Landed, body)
+	if err := e.finishRun(ctx, r, e.Cfg.Labels.Landed, body); err != nil {
+		return err
+	}
+	e.updateBehind(ctx, r.PR)
+	return nil
+}
+
+// updateBehind brings every other pull request waiting on its checks up to
+// date with the integration branch, the moment that branch moves.
+//
+// Landing still refuses a branch that is behind, because green against an old
+// base proves nothing about the new one. Waiting until then to catch up cost
+// a full CI cycle per landing, after the first one had finished; with several
+// pull requests in flight they queued up behind each other, each re-running
+// its checks in turn. Updating now restarts their checks against the base they
+// will actually merge into, all at once, and a conflict is found while the
+// pull request would otherwise sit idle rather than after a CI run spent on a
+// branch that could never merge.
+//
+// The update is GitHub's own merge of the integration branch into the pull
+// request, pinned to the head it was asked about, so a branch an agent has
+// just pushed to is left for the next landing to look at.
+func (e Engine) updateBehind(ctx context.Context, landed int) {
+	integration := e.Cfg.Branches.Integration
+	for _, r := range mustRuns(e) {
+		if !r.InPhase(state.PhaseAwaitingCI) || r.PR == 0 || r.PR == landed {
+			continue
+		}
+		sha, err := e.Client.PRHeadSHA(ctx, r.PR)
+		if err != nil || sha == "" {
+			continue
+		}
+		behind, err := e.Client.BehindBy(ctx, integration, sha)
+		if err != nil || behind == 0 {
+			continue
+		}
+		err = e.Client.UpdateBranch(ctx, r.PR, sha)
+		switch {
+		case errors.Is(err, forge.ErrUpdateConflict):
+			e.logf("%s: #%d conflicts with %s now that #%d landed", r.ID(), r.PR, integration, landed)
+			if err := e.handleConflict(ctx, r); err != nil {
+				e.logf("%s: %v", r.ID(), err)
+			}
+		case err != nil:
+			e.logf("%s: could not bring #%d up to date with %s: %v", r.ID(), r.PR, integration, err)
+		default:
+			e.logf("%s: #%d was %d behind %s; GitHub is merging it in", r.ID(), r.PR, behind, integration)
+		}
+	}
 }
 
 // deleteMergedBranch removes a landed run's branch from the forge, so that
@@ -150,11 +197,11 @@ func (e Engine) deleteMergedBranch(ctx context.Context, r state.Run) {
 // the same attempt cap.
 func (e Engine) handleConflict(ctx context.Context, r state.Run) error {
 	integration := e.Cfg.Branches.Integration
-	if r.Attempts >= e.Cfg.Limits.FixAttempts {
-		e.logf("%s: #%d still conflicts with %s after %d attempt(s); giving up", r.ID(), r.PR, integration, r.Attempts)
+	if r.Resolves >= e.Cfg.Limits.FixAttempts {
+		e.logf("%s: #%d still conflicts with %s after %d attempt(s); giving up", r.ID(), r.PR, integration, r.Resolves)
 		return e.finishRun(ctx, r, e.Cfg.Labels.Blocked, fmt.Sprintf(
-			"Checks passed on #%d but it still conflicts with `%s` after %d attempt(s).\n\nThe pull request is open and the branch is intact; it needs a look.",
-			r.PR, integration, r.Attempts))
+			"#%d still conflicts with `%s` after %d attempt(s) to resolve it.\n\nThe pull request is open and the branch is intact; it needs a look.",
+			r.PR, integration, r.Resolves))
 	}
 	if liveFixFor(mustRuns(e), r.PR) {
 		return nil
@@ -165,19 +212,19 @@ func (e Engine) handleConflict(ctx context.Context, r state.Run) error {
 		return nil
 	}
 
-	r.Attempts++
+	r.Resolves++
 	r.Phase = state.PhaseRunning
 	r.Slot = slot
 	if err := e.Store.SaveRun(r); err != nil {
 		return err
 	}
-	e.logf("%s: #%d conflicts with %s; starting resolve attempt %d", r.ID(), r.PR, integration, r.Attempts)
+	e.logf("%s: #%d conflicts with %s; starting resolve attempt %d", r.ID(), r.PR, integration, r.Resolves)
 
 	prompt := fmt.Sprintf(
-		"Pull request #%d passed its checks but conflicts with origin/%s. Merge it in and resolve the conflicts, following the run instructions in your system prompt exactly. This is attempt %d of %d.",
-		r.PR, integration, r.Attempts, e.Cfg.Limits.FixAttempts)
+		"Pull request #%d conflicts with origin/%s. Merge it in and resolve the conflicts, following the run instructions in your system prompt exactly. This is attempt %d of %d.",
+		r.PR, integration, r.Resolves, e.Cfg.Limits.FixAttempts)
 	if err := e.resume(ctx, r, skills.Resolve, prompt, fmt.Sprintf("resolve-%d", r.PR), runner.Env{
-		"CLAUDEFLOW_ATTEMPT": strconv.Itoa(r.Attempts),
+		"CLAUDEFLOW_ATTEMPT": strconv.Itoa(r.Resolves),
 	}); err != nil {
 		r.Phase = state.PhaseAwaitingCI
 		r.Slot = 0
@@ -189,9 +236,17 @@ func (e Engine) handleConflict(ctx context.Context, r state.Run) error {
 	return nil
 }
 
-// handleRedCI sends one agent at the failing checks, up to the configured cap.
-func (e Engine) handleRedCI(ctx context.Context, r state.Run, failed []string) error {
-	names := strings.Join(failed, ", ")
+// rerunGrace is how long a re-run is given to show up in a pull request's
+// checks before the same red is taken as the re-run's answer.
+const rerunGrace = 3 * time.Minute
+
+// handleRedCI sends one agent at the failing checks, up to the configured cap,
+// once re-running them has not turned them green.
+func (e Engine) handleRedCI(ctx context.Context, r state.Run, checks []forge.Check) error {
+	if handled, err := e.rerunFirst(ctx, &r, checks); handled || err != nil {
+		return err
+	}
+	names := strings.Join(forge.Failed(checks), ", ")
 
 	if r.Attempts >= e.Cfg.Limits.FixAttempts {
 		e.logf("%s: #%d still failing after %d attempt(s); giving up", r.ID(), r.PR, r.Attempts)
@@ -227,6 +282,52 @@ func (e Engine) handleRedCI(ctx context.Context, r state.Run, failed []string) e
 		return fmt.Errorf("start fix for #%d: %w", r.PR, err)
 	}
 	return nil
+}
+
+// rerunFirst re-runs a pull request's failed jobs instead of sending an agent,
+// when that is the likelier cure, and reports whether it did or is waiting on
+// one it did.
+//
+// Most red checks were not the diff. Of twenty fix runs on slotbooks in one
+// stretch, seventeen found a flaky test or a lost runner, changed nothing, and
+// re-ran the job themselves — each after booting a stack and spending a model
+// session to find that out. So a failure gets one re-run per head commit
+// before any agent, and checks that were cancelled rather than failed, which
+// is a runner going away and never the code, get up to three. Neither counts
+// as an attempt. A failure that survives its re-run goes to an agent, which is
+// told it did.
+func (e Engine) rerunFirst(ctx context.Context, r *state.Run, checks []forge.Check) (bool, error) {
+	sha, err := e.Client.PRHeadSHA(ctx, r.PR)
+	if err != nil || sha == "" {
+		return false, nil
+	}
+	if sha != r.RerunSHA {
+		r.RerunSHA, r.Reruns, r.RerunAt = sha, 0, time.Time{}
+	}
+	if r.Reruns > 0 && e.now().Sub(r.RerunAt) < rerunGrace {
+		// Still the red from before the re-run: give it time to appear.
+		return true, nil
+	}
+	failed := forge.Failed(checks)
+	limit := 1
+	if len(forge.Cancelled(checks)) == len(failed) {
+		limit = 3
+	}
+	if r.Reruns >= limit {
+		return false, nil
+	}
+	n, err := e.Client.RerunFailed(ctx, sha)
+	if n == 0 {
+		if err != nil {
+			e.logf("%s: could not re-run the failed jobs on #%d: %v", r.ID(), r.PR, err)
+		}
+		return false, nil
+	}
+	r.Reruns++
+	r.RerunAt = e.now()
+	e.logf("%s: #%d failed %s at %s; re-ran its failed jobs (%d of %d), counting no attempt",
+		r.ID(), r.PR, strings.Join(failed, ", "), short(sha), r.Reruns, limit)
+	return true, e.Store.SaveRun(*r)
 }
 
 // finishRun resolves the issue and clears the run.
@@ -338,12 +439,24 @@ func (e Engine) lockLanding() (func(), error) {
 	}, nil
 }
 
+// failedLogBytes caps the log excerpt handed to a fix run. It is a head start,
+// not the whole story: the agent can read the rest itself.
+const failedLogBytes = 8000
+
 // startFix brings the run's environment back up and sends an agent at the
 // failing checks, with the failure already named.
 func (e Engine) startFix(ctx context.Context, r state.Run, failing string) error {
 	prompt := fmt.Sprintf(
 		"The checks on pull request #%d are failing: %s. Fix them, following the run instructions in your system prompt exactly. This is attempt %d of %d.",
 		r.PR, failing, r.Attempts, e.Cfg.Limits.FixAttempts)
+	if r.Reruns > 0 {
+		prompt += fmt.Sprintf(" claudeflow already re-ran the failed jobs at %s and they failed again, so a flake needs evidence before it is called one.", short(r.RerunSHA))
+	}
+	if r.RerunSHA != "" {
+		if logs, err := e.Client.FailedLogs(ctx, r.RerunSHA, failedLogBytes); err == nil && strings.TrimSpace(logs) != "" {
+			prompt += "\n\nThe end of the failed jobs' logs, as claudeflow fetched them:\n\n```\n" + logs + "\n```"
+		}
+	}
 	return e.resume(ctx, r, skills.Fix, prompt, fmt.Sprintf("fix-%d", r.PR), runner.Env{
 		"CLAUDEFLOW_FAILING_CHECKS": failing,
 		"CLAUDEFLOW_ATTEMPT":        strconv.Itoa(r.Attempts),

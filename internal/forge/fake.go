@@ -47,6 +47,17 @@ type Fake struct {
 	Merged []int
 	// MergeErr, when set, fails every Merge.
 	MergeErr error
+	// Conflicting holds pull requests whose base does not merge cleanly:
+	// UpdateBranch refuses them and MergeableState reports the conflict.
+	Conflicting map[int]bool
+	// Updated records every pull request UpdateBranch brought up to date.
+	Updated []int
+	// Reran records every commit RerunFailed was asked about.
+	Reran []string
+	// NothingToRerun makes RerunFailed find no workflow run to re-run.
+	NothingToRerun bool
+	// Logs is what FailedLogs returns.
+	Logs string
 	// DeletedBranches records every DeleteBranch, in order.
 	DeletedBranches []string
 	// Err, when set, fails every call. Used to assert error propagation.
@@ -61,6 +72,7 @@ func NewFake() *Fake {
 		HeadSHA: map[int]string{}, Created: map[string]string{}, Bodies: map[int]string{},
 		PRByBranch: map[string]int{}, States: map[int]PRState{}, Behind: map[string]int{},
 		Applied: map[int][]string{}, Commits: map[int][]string{}, MergedPRs: map[string][]MergedPR{},
+		Conflicting: map[int]bool{},
 	}
 }
 
@@ -388,4 +400,57 @@ func (f *Fake) PRForBranch(_ context.Context, branch string) (int, error) {
 		return 0, f.Err
 	}
 	return f.PRByBranch[branch], nil
+}
+
+// UpdateBranch implements Client. A successful update moves the head to a new
+// commit that is no longer behind, as GitHub's merge commit would.
+func (f *Fake) UpdateBranch(_ context.Context, number int, wantSHA string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.Err != nil {
+		return f.Err
+	}
+	if f.Conflicting[number] {
+		return ErrUpdateConflict
+	}
+	if have := f.HeadSHA[number]; wantSHA != "" && have != "" && have != wantSHA {
+		return fmt.Errorf("head moved: have %s, want %s", have, wantSHA)
+	}
+	f.Updated = append(f.Updated, number)
+	f.HeadSHA[number] = fmt.Sprintf("%s+%d", f.HeadSHA[number], len(f.Updated))
+	return nil
+}
+
+// MergeableState implements Client.
+func (f *Fake) MergeableState(_ context.Context, number int) (Mergeable, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.Err != nil {
+		return "", f.Err
+	}
+	if f.Conflicting[number] {
+		return MergeableConflict, nil
+	}
+	return MergeableClean, nil
+}
+
+// RerunFailed implements Client.
+func (f *Fake) RerunFailed(_ context.Context, sha string) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.Err != nil {
+		return 0, f.Err
+	}
+	f.Reran = append(f.Reran, sha)
+	if f.NothingToRerun {
+		return 0, nil
+	}
+	return 1, nil
+}
+
+// FailedLogs implements Client.
+func (f *Fake) FailedLogs(_ context.Context, _ string, _ int) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.Logs, f.Err
 }

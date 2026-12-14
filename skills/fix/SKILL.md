@@ -8,6 +8,13 @@ description: The pipeline for an unattended run sent at a pull request whose che
 A pull request you opened has failing checks. claudeflow watched them, saw the
 failure, and started you with it already named. Fix it and stop.
 
+Before starting an agent, claudeflow re-runs the failed jobs at the commit
+once. When your prompt says it did, they failed again, so "it is flaky" is a
+finding that needs evidence — the same test failing on other
+branches, or a timing dependence you can point to — not the default. Your
+prompt carries the end of the failed jobs' logs where claudeflow could fetch
+them; start there.
+
 | variable | meaning |
 |---|---|
 | `CLAUDEFLOW_PR` | the pull request with failing checks |
