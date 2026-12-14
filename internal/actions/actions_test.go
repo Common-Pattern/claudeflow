@@ -24,20 +24,21 @@ func TestToStart(t *testing.T) {
 		return m
 	}
 	cases := []struct {
-		name        string
-		live        map[string]*runner
-		wanted, max int
-		want        int
+		name                   string
+		live                   map[string]*runner
+		inherited, wanted, max int
+		want                   int
 	}{
-		{"nothing assigned", live(), 0, 4, 0},
-		{"three jobs, no runners", live(), 3, 4, 3},
-		{"capped at max", live(), 9, 4, 4},
-		{"runners already starting", live("starting", "waiting"), 3, 4, 1},
-		{"a done runner does not count", live("running", "done"), 2, 4, 1},
-		{"more runners than jobs", live("running", "running"), 1, 4, -1},
+		{"nothing assigned", live(), 0, 0, 4, 0},
+		{"three jobs, no runners", live(), 0, 3, 4, 3},
+		{"capped at max", live(), 0, 9, 4, 4},
+		{"runners already starting", live("starting", "waiting"), 0, 3, 4, 1},
+		{"a done runner does not count", live("running", "done"), 0, 2, 4, 1},
+		{"more runners than jobs", live("running", "running"), 0, 1, 4, -1},
+		{"an earlier serve's busy runners count", live(), 2, 3, 4, 1},
 	}
 	for _, c := range cases {
-		if got := toStart(c.live, c.wanted, c.max); got != c.want {
+		if got := toStart(c.live, c.inherited, c.wanted, c.max); got != c.want {
 			t.Errorf("%s: toStart = %d, want %d", c.name, got, c.want)
 		}
 	}
@@ -147,5 +148,17 @@ func TestWaited(t *testing.T) {
 		if got := waited(c[0], c[1]); got != "" {
 			t.Errorf("waited(%v, %v) = %q, want nothing", c[0], c[1], got)
 		}
+	}
+}
+
+func TestInheritedBusy(t *testing.T) {
+	regs := []registration{
+		{Name: "mine", Busy: true, Status: "online"},
+		{Name: "old-busy", Busy: true, Status: "online"},
+		{Name: "old-idle", Status: "online"},
+		{Name: "old-gone", Busy: true, Status: "offline"},
+	}
+	if got := inheritedBusy(regs, map[string]bool{"mine": true}); got != 1 {
+		t.Errorf("inheritedBusy = %d, want 1: only the earlier serve's busy, online runner", got)
 	}
 }

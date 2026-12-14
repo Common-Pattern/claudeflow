@@ -79,6 +79,7 @@ func (p *Pool) listen(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	p.countInherited(ctx)
 	p.logf("actions: listening on scale set %s (%d) for jobs labelled [%s]", ss.Name, ss.ID, strings.Join(p.Cfg.Labels, " "))
 	return l.Run(ctx, scaler{p, sess})
 }
@@ -210,9 +211,9 @@ func (p *Pool) markDone(name string) {
 
 // toStart is how many runners to start so that there is one for every job
 // assigned to the scale set, but no more than most: runners whose job is done
-// do not count.
-func toStart(live map[string]*runner, wanted, most int) int {
-	active := 0
+// do not count, and inherited ones, busy since an earlier serve, do.
+func toStart(live map[string]*runner, inherited, wanted, most int) int {
+	active := inherited
 	for _, r := range live {
 		if r.phase != "done" {
 			active++
@@ -235,7 +236,7 @@ func (p *Pool) reconcile(ctx context.Context) {
 	if p.live == nil {
 		p.live = map[string]*runner{}
 	}
-	for range max(0, toStart(p.live, p.wanted, p.Cfg.Max)) {
+	for range max(0, toStart(p.live, p.inherited, p.wanted, p.Cfg.Max)) {
 		r := &runner{name: p.jobPrefix() + randHex(4), started: time.Now(), phase: "starting"}
 		p.live[r.name] = r
 		p.logf("actions: %s: starting for a job assigned to the scale set", r.name)

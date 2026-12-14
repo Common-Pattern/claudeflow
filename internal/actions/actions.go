@@ -67,6 +67,9 @@ type Pool struct {
 	ssID int
 	// wanted is how many jobs the scale set last said were assigned to it.
 	wanted int
+	// inherited is how many runners an earlier serve started are busy with
+	// jobs of the scale set: they count against wanted until they finish.
+	inherited int
 	// waiting is why runners cannot start now, said once.
 	waiting string
 	// done remembers runners that just finished: the sprite list takes a
@@ -336,6 +339,54 @@ func (p *Pool) finish(ctx context.Context, r *runner) {
 	p.mu.Unlock()
 }
 
+// owned is the runners this process started that are live or just
+// finished.
+func (p *Pool) owned() map[string]bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	owned := map[string]bool{}
+	for n := range p.live {
+		owned[n] = true
+	}
+	for n, at := range p.done {
+		if time.Since(at) < 3*time.Minute {
+			owned[n] = true
+		} else {
+			delete(p.done, n)
+		}
+	}
+	return owned
+}
+
+// inheritedBusy counts the registered runners busy with a job that this
+// process did not start: an earlier serve's, still running when it stopped.
+func inheritedBusy(regs []registration, owned map[string]bool) int {
+	n := 0
+	for _, r := range regs {
+		if r.Busy && r.Status == "online" && !owned[r.Name] {
+			n++
+		}
+	}
+	return n
+}
+
+// countInherited learns how many of an earlier serve's runners are still
+// busy, so that a restart does not start runners for jobs that have them.
+func (p *Pool) countInherited(ctx context.Context) {
+	regs, err := p.registrations(ctx, p.jobPrefix())
+	if err != nil {
+		p.logf("actions: listing runners: %v; an earlier serve's busy runners may be doubled", err)
+		return
+	}
+	n := inheritedBusy(regs, p.owned())
+	p.mu.Lock()
+	p.inherited = n
+	p.mu.Unlock()
+	if n > 0 {
+		p.logf("actions: %d runner(s) from an earlier serve are busy; counting them", n)
+	}
+}
+
 // reap destroys this repository's runner sprites that no live runner owns,
 // left by a crash or a restart, and removes registrations of runners gone
 // offline. A sprite whose runner is busy is left to finish its job: it is
@@ -354,18 +405,9 @@ func (p *Pool) reap(ctx context.Context) {
 	for _, r := range regs {
 		byName[r.Name] = r
 	}
+	owned := p.owned()
 	p.mu.Lock()
-	owned := map[string]bool{}
-	for n := range p.live {
-		owned[n] = true
-	}
-	for n, at := range p.done {
-		if time.Since(at) < 3*time.Minute {
-			owned[n] = true
-		} else {
-			delete(p.done, n)
-		}
-	}
+	p.inherited = inheritedBusy(regs, owned)
 	p.mu.Unlock()
 	for _, n := range names {
 		if owned[n] {
