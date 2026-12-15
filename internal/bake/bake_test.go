@@ -2,6 +2,7 @@ package bake
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -105,6 +106,47 @@ func TestContainerfileBakesAsRootAndRunsTheHookUnquoted(t *testing.T) {
 	b.Install = ""
 	if f := b.Containerfile("sha256:base", "abc"); strings.Contains(f, "RUN") {
 		t.Errorf("with no hook there is nothing to run:\n%s", f)
+	}
+}
+
+// The warm hook runs after the install hook, and its failure must not fail
+// the build: a bake without a warm cache still saves a run its install.
+func TestContainerfileWarmsAfterInstallAndToleratesFailure(t *testing.T) {
+	b := Baker{Repo: "acme/app", Workdir: "/w", Install: "pnpm install", Warm: "pnpm turbo build # warm"}
+	f := b.Containerfile("sha256:base", "abc")
+	install, warm := strings.Index(f, "pnpm install"), strings.Index(f, "pnpm turbo build")
+	if install < 0 || warm < install {
+		t.Fatalf("warm does not follow install:\n%s", f)
+	}
+	for _, want := range []string{`\npnpm turbo build # warm\n) || echo`, "CLAUDEFLOW_BAKE=1"} {
+		if !strings.Contains(f[warm-200:], want) {
+			t.Errorf("warm step lacks %q:\n%s", want, f)
+		}
+	}
+	b.Warm = ""
+	if strings.Count(b.Containerfile("sha256:base", "abc"), "RUN") != 1 {
+		t.Error("with no warm hook there is only the install step")
+	}
+}
+
+// The script the warm step runs: a failing hook, or one ending in a comment,
+// still leaves the step succeeding.
+func TestWarmStepScriptSucceedsWhateverTheHookDoes(t *testing.T) {
+	for _, hook := range []string{"true", "false", "exit 3", "true # a comment", "false # a comment"} {
+		b := Baker{Workdir: t.TempDir(), Warm: hook}
+		f := b.Containerfile("base", "abc")
+		line := f[strings.LastIndex(f, "RUN ")+4:]
+		line = line[:strings.Index(line, "\n")]
+		var args []string
+		if err := json.Unmarshal([]byte(line), &args); err != nil {
+			t.Fatalf("warm step is not an exec-form RUN: %v\n%s", err, line)
+		}
+		cmd := exec.Command(args[0], args[1:]...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("warm %q failed the step: %v\n%s", hook, err, out)
+		} else if failed, want := strings.Contains(string(out), "warm hook failed"), hook[0] != 't'; failed != want {
+			t.Errorf("warm %q: reported a failure = %v, want %v\n%s", hook, failed, want, out)
+		}
 	}
 }
 

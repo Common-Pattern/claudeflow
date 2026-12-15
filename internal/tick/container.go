@@ -84,6 +84,7 @@ func NewBaker(cfg config.Config, st *state.Store, log func(string, ...any)) bake
 		Branch:  cfg.Branches.Integration,
 		Workdir: sandboxWorkdir(cfg.Repo),
 		Install: cfg.Hooks.Install,
+		Warm:    cfg.Hooks.Warm,
 		Every:   cfg.Sandbox.Bake.Every,
 		Watch:   watch,
 		Dir:     filepath.Join(st.Dir(), "bake"),

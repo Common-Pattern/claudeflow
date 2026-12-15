@@ -253,7 +253,7 @@ type Slots struct {
 	Max int `yaml:"max"`
 }
 
-// Hooks are the two project-owned commands that remain. Each runs in the
+// Hooks are the project-owned commands that remain. Each runs in the
 // worktree with CLAUDEFLOW_SLOT, CLAUDEFLOW_WORKTREE, CLAUDEFLOW_BRANCH and
 // CLAUDEFLOW_ISSUE in the environment.
 //
@@ -267,6 +267,12 @@ type Hooks struct {
 	// Verify is the project's full check suite, named here so the skills can
 	// refer to it without knowing the project.
 	Verify string `yaml:"verify"`
+	// Warm runs in a bake after Install, and only there, to fill the caches a
+	// run would otherwise fill from cold: a build tool's cache, compiled
+	// artifacts. It runs without the stack, so it can warm only what does not
+	// need one. Its failure is logged and the bake kept, since a bake only
+	// ever saves a run time.
+	Warm string `yaml:"warm"`
 }
 
 // Agent describes how to invoke the coding agent.

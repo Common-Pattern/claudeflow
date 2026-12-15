@@ -58,6 +58,9 @@ type Baker struct {
 	Workdir string
 	// Install is the project's install hook. Empty bakes the checkout alone.
 	Install string
+	// Warm is the project's warm hook, run after Install to fill caches. A
+	// failure is logged in the build and does not fail the bake.
+	Warm string
 	// Every is the longest a bake is kept.
 	Every time.Duration
 	// Watch lists the git pathspecs whose change on the integration branch
@@ -79,9 +82,12 @@ type Record struct {
 	Commit string `json:"commit,omitempty"`
 	// Install is the install hook it was baked with. A run uses its own hook
 	// on what this one installed, so a bake made with another is not used.
-	Install string        `json:"install,omitempty"`
-	At      time.Time     `json:"at,omitzero"`
-	Took    time.Duration `json:"took,omitempty"`
+	Install string `json:"install,omitempty"`
+	// Warm is the warm hook it was baked with. A bake made with another is
+	// still used, since it only lacks some cache, but a new one is due.
+	Warm string        `json:"warm,omitempty"`
+	At   time.Time     `json:"at,omitzero"`
+	Took time.Duration `json:"took,omitempty"`
 	// Log is the last bake's build log, successful or not.
 	Log string `json:"log,omitempty"`
 	// FailedAt and Err describe the last attempt when it failed. A failed
@@ -184,6 +190,9 @@ func (b Baker) Due(ctx context.Context, now time.Time) (bool, string) {
 	}
 	if r.Install != b.Install {
 		return true, "the install hook has changed since the bake"
+	}
+	if r.Warm != b.Warm {
+		return true, "the warm hook has changed since the bake"
 	}
 	if age := now.Sub(r.At); age >= b.Every {
 		return true, fmt.Sprintf("baked %s ago", age.Truncate(time.Minute))
@@ -293,7 +302,7 @@ func (b Baker) build(ctx context.Context, logPath string) (Record, error) {
 	if err != nil {
 		return Record{}, err
 	}
-	return Record{Image: id, Base: base, Commit: commit, Install: b.Install}, nil
+	return Record{Image: id, Base: base, Commit: commit, Install: b.Install, Warm: b.Warm}, nil
 }
 
 // source makes the checkout that goes into the image: the integration branch
@@ -317,8 +326,8 @@ func (b Baker) source(ctx context.Context, dir, commit string) error {
 	return nil
 }
 
-// Containerfile is the bake's build: the checkout, and the install hook run
-// in it as a run runs it.
+// Containerfile is the bake's build: the checkout, the install hook run in it
+// as a run runs it, then the warm hook.
 //
 // A run is the container's root, and so is the bake, so what the hook
 // installs is laid out as a run will find it.
@@ -331,6 +340,13 @@ func (b Baker) Containerfile(base, commit string) string {
 		fmt.Fprintf(&f, "RUN %s\n", jsonArgs("env",
 			"CLAUDEFLOW_WORKTREE="+b.Workdir, "CLAUDEFLOW_REPO="+b.Repo, "CLAUDEFLOW_BAKE=1",
 			"sh", "-c", `cd "$CLAUDEFLOW_WORKTREE" && `+b.Install))
+	}
+	if b.Warm != "" {
+		// The hook runs in a subshell of its own, on lines of its own, so a
+		// trailing comment or an exit in it cannot swallow the fallback.
+		fmt.Fprintf(&f, "RUN %s\n", jsonArgs("env",
+			"CLAUDEFLOW_WORKTREE="+b.Workdir, "CLAUDEFLOW_REPO="+b.Repo, "CLAUDEFLOW_BAKE=1",
+			"sh", "-c", "cd \"$CLAUDEFLOW_WORKTREE\" && (\n"+b.Warm+"\n) || echo \"claudeflow bake: the warm hook failed (exit $?); the bake goes on without what it would have cached\""))
 	}
 	fmt.Fprintf(&f, "LABEL %s=%s %s=%s %s=%s\n",
 		LabelRepo, quoteLabel(b.Repo), LabelBase, quoteLabel(base), LabelCommit, quoteLabel(commit))

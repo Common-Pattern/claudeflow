@@ -225,7 +225,7 @@ func (s SpritesSandbox) imageKey(ctx context.Context) (string, error) {
 	parts := []string{string(sprites.SetupScript), string(sprites.NftNoFib), string(sandboximage.Containerfile),
 		cfg.Sandbox.Image, cfg.Sandbox.Containerfile, cfg.Sandbox.Sprites.Org,
 		strconv.Itoa(cfg.Sandbox.Sprites.CPUs), strconv.Itoa(cfg.Sandbox.Sprites.RAM),
-		strconv.FormatBool(s.baking()), cfg.Hooks.Install}
+		strconv.FormatBool(s.baking()), cfg.Hooks.Install, cfg.Hooks.Warm}
 	if f := cfg.Sandbox.Containerfile; f != "" {
 		body, err := git.New(cfg.Paths.Root).Run(ctx, "show", "origin/"+cfg.Branches.Integration+":"+f)
 		if err != nil {
@@ -260,7 +260,7 @@ func (s SpritesSandbox) ImageDue(ctx context.Context) (bool, string, error) {
 	case !ok:
 		return true, "no sprite image yet", nil
 	case img.Key != key:
-		return true, "the sandbox image, the agent CLI, the install hook or the sprite size changed", nil
+		return true, "the sandbox image, the agent CLI, the install or warm hook or the sprite size changed", nil
 	case !s.baking():
 		return false, "", nil
 	}

@@ -418,6 +418,8 @@ hooks:
   # The project's full check suite, named here so the skills can refer to it
   # without knowing the project.
   verify: pnpm verify:ci
+  # Optional; runs in a bake after install, to fill caches runs start with.
+  # warm: pnpm turbo codegen typecheck lint build
 
 agent:
   command: claude
@@ -543,7 +545,9 @@ Two things worth knowing:
 
 ### The hook contract
 
-Both hooks run through `sh -c` in the worktree, with these in the environment:
+`install` and `verify` run through `sh -c` in the worktree, with these in the
+environment (`warm` runs only in a bake: see "Starting runs from a baked
+image"):
 
 | Variable | Value |
 | --- | --- |
@@ -832,6 +836,21 @@ as root, as a run does, with `CLAUDEFLOW_BAKE=1` set, and whatever it installs
 from. Make it install everything a run would otherwise fetch. Variables in
 `sandbox.env` are *not* given to the bake. A hook that needs one, for example a private
 registry's token, has to cope without it at bake time.
+
+**Warming caches.** `hooks.warm`, when set, runs next, the same way, and only in
+a bake. It is for the work every run would otherwise start from cold: a build
+tool's cache, compiled artifacts. For a turbo monorepo:
+
+```yaml
+hooks:
+  warm: pnpm turbo codegen typecheck lint build
+```
+
+There is no stack in a bake, so warm only what does not need one. A cache is
+used only if a run's inputs hash the same: a task whose hash takes in a
+variable that differs in a run, such as a database URL with the run's port in
+it, will not hit. If the warm hook fails, the build log says so and the bake is
+kept without what it would have cached. Changing the hook makes a bake due.
 
 **When it is used.** A run uses the bake only if it was baked from the current
 `sandbox.image`. After you rebuild the sandbox image, runs start from it
