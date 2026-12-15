@@ -142,10 +142,12 @@ func TestWarmStepScriptSucceedsWhateverTheHookDoes(t *testing.T) {
 			t.Fatalf("warm step is not an exec-form RUN: %v\n%s", err, line)
 		}
 		cmd := exec.Command(args[0], args[1:]...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Errorf("warm %q failed the step: %v\n%s", hook, err, out)
-		} else if failed, want := strings.Contains(string(out), "warm hook failed"), hook[0] != 't'; failed != want {
-			t.Errorf("warm %q: reported a failure = %v, want %v\n%s", hook, failed, want, out)
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err != nil {
+			t.Errorf("warm %q failed the step: %v\n%s", hook, err, stderr.String())
+		} else if failed, want := strings.Contains(stderr.String(), "warm hook failed"), hook[0] != 't'; failed != want {
+			t.Errorf("warm %q: reported a failure on stderr = %v, want %v\n%s", hook, failed, want, stderr.String())
 		}
 	}
 }

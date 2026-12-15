@@ -343,10 +343,12 @@ func (b Baker) Containerfile(base, commit string) string {
 	}
 	if b.Warm != "" {
 		// The hook runs in a subshell of its own, on lines of its own, so a
-		// trailing comment or an exit in it cannot swallow the fallback.
+		// trailing comment or an exit in it cannot swallow the fallback. The
+		// fallback writes to stderr: the sprite bake builds with -q, which
+		// keeps a step's stdout out of the image log.
 		fmt.Fprintf(&f, "RUN %s\n", jsonArgs("env",
 			"CLAUDEFLOW_WORKTREE="+b.Workdir, "CLAUDEFLOW_REPO="+b.Repo, "CLAUDEFLOW_BAKE=1",
-			"sh", "-c", "cd \"$CLAUDEFLOW_WORKTREE\" && (\n"+b.Warm+"\n) || echo \"claudeflow bake: the warm hook failed (exit $?); the bake goes on without what it would have cached\""))
+			"sh", "-c", "cd \"$CLAUDEFLOW_WORKTREE\" && (\n"+b.Warm+"\n) || echo \"claudeflow bake: the warm hook failed (exit $?); the bake goes on without what it would have cached\" >&2"))
 	}
 	fmt.Fprintf(&f, "LABEL %s=%s %s=%s %s=%s\n",
 		LabelRepo, quoteLabel(b.Repo), LabelBase, quoteLabel(base), LabelCommit, quoteLabel(commit))
