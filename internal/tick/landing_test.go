@@ -184,3 +184,30 @@ func TestOnlyARunBranchIsDeleted(t *testing.T) {
 		t.Errorf("deleted %v, want nothing outside the run prefix", f.DeletedBranches)
 	}
 }
+
+// The tick saw #200 green, but by the time landing read it again the branch
+// had moved — another landing had GitHub merge the integration branch in —
+// and the new head had no checks yet. That is a run still waiting on CI, not
+// one for the operator (slotbooks #646, labelled blocked over exactly this).
+func TestLandingWaitsWhenTheHeadLosesItsChecks(t *testing.T) {
+	e, _, _ := landingWorld(t, 0)
+	f := forgeOf(e)
+	f.AddIssue(7, time.Now(), e.Cfg.Labels.Queued, e.Cfg.Labels.Working)
+	f.HeadSHA[200] = "merged-in"
+	f.ChecksSeq[200] = [][]forge.Check{green()}
+
+	if err := e.advanceAwaitingCI(t.Context()); err != nil {
+		t.Fatalf("advance: %v", err)
+	}
+	if len(f.Merged) != 0 {
+		t.Error("merged a head with no checks")
+	}
+	labels, _ := f.Labels(t.Context(), 7)
+	if slices.Contains(labels, e.Cfg.Labels.Blocked) {
+		t.Errorf("labels = %v, want no blocked label: the checks had not settled", labels)
+	}
+	runs, _ := e.Store.Runs()
+	if len(runs) != 1 || !runs[0].InPhase(state.PhaseAwaitingCI) {
+		t.Errorf("runs = %v, want the run still awaiting CI", runs)
+	}
+}

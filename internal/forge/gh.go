@@ -422,6 +422,13 @@ func (g *GH) Checks(ctx context.Context, number int) ([]Check, error) {
 	raw, err := g.run(ctx, "pr", "checks", strconv.Itoa(number), "--repo", g.Repo,
 		"--json", "name,state,bucket")
 	if err != nil {
+		// Right after a push or a branch update GitHub has scheduled nothing
+		// yet, and gh says so with an error and no output. That is an empty
+		// set, which callers already read as "not green, not red": failing
+		// here instead sent a landing to the operator as blocked.
+		if noChecksYet(err) {
+			return []Check{}, nil
+		}
 		// gh exits non-zero when checks are failing or still running, which is
 		// information rather than an error. Fall through on parseable output.
 		if len(raw) == 0 {
@@ -441,6 +448,12 @@ func (g *GH) Checks(ctx context.Context, number int) ([]Check, error) {
 		})
 	}
 	return out, nil
+}
+
+// noChecksYet reports whether gh failed only because the pull request's head
+// has no checks yet: "no checks reported on the '<branch>' branch".
+func noChecksYet(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "no checks reported")
 }
 
 // PRHeadSHA implements Client.

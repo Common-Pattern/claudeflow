@@ -617,3 +617,65 @@ func TestReconcileStandingWithNothingToReconcile(t *testing.T) {
 		}
 	})
 }
+
+// Right after GitHub merges the integration branch in, the new head has no
+// checks yet. That is not settled, and nothing has failed: the caller must
+// wait, not hand the pull request to the operator (slotbooks #646).
+func TestLandWaitsWhenTheHeadHasNoChecksYet(t *testing.T) {
+	w := newWorld(t)
+	f := forge.NewFake()
+	f.HeadSHA[7] = "abc"
+
+	_, err := lander(w, f).Land(t.Context(), 7)
+	if !errors.Is(err, ErrChecksPending) {
+		t.Fatalf("err = %v, want ErrChecksPending", err)
+	}
+	if len(f.Merged) != 0 {
+		t.Error("merged with no checks reported")
+	}
+}
+
+// A required check GitHub has not scheduled yet, while others have finished,
+// is the same race: CI's workflow often appears after Vercel's checks.
+func TestLandWaitsForARequiredCheckNotYetReported(t *testing.T) {
+	w := newWorld(t)
+	f := forge.NewFake()
+	f.HeadSHA[7] = "abc"
+	f.ChecksBy[7] = []forge.Check{{Name: "Vercel", Done: true, Passed: true}, {Name: "Lint", Done: true, Passed: true}}
+
+	_, err := lander(w, f).Land(t.Context(), 7)
+	if !errors.Is(err, ErrChecksPending) || !strings.Contains(err.Error(), "Unit Tests") {
+		t.Fatalf("err = %v, want ErrChecksPending naming Unit Tests", err)
+	}
+}
+
+// A failed required check is red, not pending.
+func TestLandReportsARedCheckAsNotPending(t *testing.T) {
+	w := newWorld(t)
+	f := forge.NewFake()
+	f.HeadSHA[7] = "abc"
+	f.ChecksBy[7] = []forge.Check{{Name: "Unit Tests", Done: true}, {Name: "Lint", Done: true, Passed: true}}
+
+	_, err := lander(w, f).Land(t.Context(), 7)
+	if !errors.Is(err, ErrChecksNotGreen) || errors.Is(err, ErrChecksPending) {
+		t.Fatalf("err = %v, want ErrChecksNotGreen without ErrChecksPending", err)
+	}
+}
+
+// gh reports the checks of the head as it is when asked. If the branch moved
+// after the head was read, green checks belong to another commit.
+func TestLandWaitsWhenTheHeadMovesUnderTheChecks(t *testing.T) {
+	w := newWorld(t)
+	f := forge.NewFake()
+	f.HeadSeq[7] = []string{"abc"}
+	f.HeadSHA[7] = "def"
+	f.ChecksBy[7] = greenChecks()
+
+	_, err := lander(w, f).Land(t.Context(), 7)
+	if !errors.Is(err, ErrChecksPending) {
+		t.Fatalf("err = %v, want ErrChecksPending", err)
+	}
+	if len(f.Merged) != 0 {
+		t.Error("merged on checks read from a different head")
+	}
+}

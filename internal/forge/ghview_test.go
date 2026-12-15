@@ -2,6 +2,7 @@ package forge
 
 import (
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 )
@@ -85,6 +86,21 @@ func TestDecodeIssuesReadsBlockers(t *testing.T) {
 	for i := range want {
 		if got[i] != want[i] {
 			t.Errorf("BlockedBy[%d] = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}
+
+// gh reports a head GitHub has scheduled nothing on yet as a failure. That is
+// an empty set of checks, not an error: right after a push or a branch update
+// it is the normal state, and slotbooks #646 was labelled blocked over it.
+func TestNoChecksYet(t *testing.T) {
+	err := errors.New("gh pr checks 646 --repo Common-Pattern/slotbooks --json name,state,bucket: no checks reported on the 'claude/build-643' branch")
+	if !noChecksYet(err) {
+		t.Errorf("noChecksYet(%q) = false, want true", err)
+	}
+	for _, other := range []error{nil, errors.New("gh pr checks 646: HTTP 502: Bad Gateway")} {
+		if noChecksYet(other) {
+			t.Errorf("noChecksYet(%v) = true, want false", other)
 		}
 	}
 }

@@ -107,6 +107,13 @@ func (e Engine) landRun(ctx context.Context, r state.Run) error {
 		return nil
 	case errors.Is(err, land.ErrConflict):
 		return e.handleConflict(ctx, r)
+	case errors.Is(err, land.ErrChecksPending):
+		// The checks this tick saw green were on an earlier head: the branch
+		// moved since, most often because another landing had GitHub merge
+		// the integration branch in. The new head's checks decide, and the
+		// next tick reads them like any other run's.
+		e.logf("%s: #%d is not ready to land after all: %v", r.ID(), r.PR, err)
+		return nil
 	case err != nil:
 		e.logf("%s: could not land #%d: %v", r.ID(), r.PR, err)
 		return e.finishRun(ctx, r, e.Cfg.Labels.Blocked, fmt.Sprintf(

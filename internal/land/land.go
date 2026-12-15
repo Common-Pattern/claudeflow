@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/Common-Pattern/claudeflow/internal/config"
@@ -32,6 +33,12 @@ var (
 	ErrChecksAfterSync = errors.New("checks failed after syncing with the integration branch")
 	// ErrChecksNotGreen means a required check is missing or not passing.
 	ErrChecksNotGreen = errors.New("a required check is not green")
+	// ErrChecksPending means the checks have not settled on the head being
+	// landed: none reported yet, some still running, a required one not yet
+	// scheduled, or the head moved while they were read. Nothing has failed,
+	// so the caller waits and asks again. Errors carrying it also carry
+	// ErrChecksNotGreen.
+	ErrChecksPending = errors.New("checks have not settled")
 	// ErrMergeRefused means the forge refused the merge.
 	ErrMergeRefused = errors.New("merge refused")
 	// ErrLocalDiverged means the local checkout cannot fast-forward.
@@ -138,7 +145,9 @@ func (l Lander) Land(ctx context.Context, pr int) (Result, error) {
 		if err != nil {
 			return res, fmt.Errorf("wait for checks: %w", err)
 		}
-		if !l.green(checks) {
+		if err := l.verdict(checks); errors.Is(err, ErrChecksPending) {
+			return res, err
+		} else if err != nil {
 			return res, fmt.Errorf("%w: %v", ErrChecksAfterSync, forge.Failed(checks))
 		}
 		if headSHA, err = l.Client.PRHeadSHA(ctx, pr); err != nil {
@@ -151,11 +160,17 @@ func (l Lander) Land(ctx context.Context, pr int) (Result, error) {
 	if err != nil {
 		return res, fmt.Errorf("read checks: %w", err)
 	}
-	if !l.green(checks) {
-		if pending := forge.Pending(checks); len(pending) > 0 {
-			return res, fmt.Errorf("%w: still running: %v", ErrChecksNotGreen, pending)
-		}
-		return res, fmt.Errorf("%w: %v", ErrChecksNotGreen, forge.Failed(checks))
+	if err := l.verdict(checks); err != nil {
+		return res, err
+	}
+	// gh reports the checks of whatever the head is when it is asked. If the
+	// branch moved after headSHA was read — an update, a push — those were
+	// another commit's checks, and the merge below, pinned to headSHA, would
+	// be refused anyway.
+	if now, err := l.Client.PRHeadSHA(ctx, pr); err != nil {
+		return res, fmt.Errorf("read head: %w", err)
+	} else if now != headSHA {
+		return res, fmt.Errorf("%w: %w: the head moved from %s to %s", ErrChecksNotGreen, ErrChecksPending, short(headSHA), short(now))
 	}
 
 	// Read the closing references before merging, while the pull request is
@@ -321,6 +336,42 @@ func (l Lander) awaitNewHead(ctx context.Context, pr int, old string) (bool, err
 		case <-time.After(poll):
 		}
 	}
+}
+
+// verdict is nil when checks are green. Otherwise it is ErrChecksNotGreen,
+// also carrying ErrChecksPending unless a check that counts has failed.
+func (l Lander) verdict(checks []forge.Check) error {
+	if l.green(checks) {
+		return nil
+	}
+	failed := forge.Failed(checks)
+	if len(l.Required) > 0 {
+		failed = slices.DeleteFunc(failed, func(name string) bool { return !slices.Contains(l.Required, name) })
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("%w: %v", ErrChecksNotGreen, failed)
+	}
+	var why string
+	switch pending := forge.Pending(checks); {
+	case len(checks) == 0:
+		why = "no checks reported yet"
+	case len(pending) > 0:
+		why = fmt.Sprintf("still running: %v", pending)
+	default:
+		why = fmt.Sprintf("not reported yet: %v", l.missing(checks))
+	}
+	return fmt.Errorf("%w: %w: %s", ErrChecksNotGreen, ErrChecksPending, why)
+}
+
+// missing is the required checks that have not been reported at all.
+func (l Lander) missing(checks []forge.Check) []string {
+	var out []string
+	for _, name := range l.Required {
+		if !slices.ContainsFunc(checks, func(c forge.Check) bool { return c.Name == name }) {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 func (l Lander) green(checks []forge.Check) bool {

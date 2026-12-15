@@ -24,8 +24,14 @@ type Fake struct {
 	// StandingErr, when set, is returned by StandingPR instead of Standing.
 	StandingErr error
 	ChecksBy    map[int][]Check
-	HeadSHA     map[int]string
-	Created     map[string]string
+	// ChecksSeq, when it holds anything for a pull request, answers Checks
+	// in order before ChecksBy does: the checks GitHub reports changing
+	// between one read and the next.
+	ChecksSeq map[int][][]Check
+	HeadSHA   map[int]string
+	// HeadSeq answers PRHeadSHA in order before HeadSHA does.
+	HeadSeq map[int][]string
+	Created map[string]string
 	// Bodies holds pull request bodies by number.
 	Bodies map[int]string
 	// PRByBranch maps a head branch to its open pull request.
@@ -68,7 +74,7 @@ type Fake struct {
 func NewFake() *Fake {
 	return &Fake{
 		Issues: map[int]*Issue{}, Comments: map[int][]string{},
-		LastSpoke: map[string]time.Time{}, Said: map[string][]Comment{}, ChecksBy: map[int][]Check{},
+		LastSpoke: map[string]time.Time{}, Said: map[string][]Comment{}, ChecksBy: map[int][]Check{}, ChecksSeq: map[int][][]Check{}, HeadSeq: map[int][]string{},
 		HeadSHA: map[int]string{}, Created: map[string]string{}, Bodies: map[int]string{},
 		PRByBranch: map[string]int{}, States: map[int]PRState{}, Behind: map[string]int{},
 		Applied: map[int][]string{}, Commits: map[int][]string{}, MergedPRs: map[string][]MergedPR{},
@@ -267,6 +273,10 @@ func (f *Fake) Checks(_ context.Context, number int) ([]Check, error) {
 	if f.Err != nil {
 		return nil, f.Err
 	}
+	if seq := f.ChecksSeq[number]; len(seq) > 0 {
+		f.ChecksSeq[number] = seq[1:]
+		return seq[0], nil
+	}
 	return f.ChecksBy[number], nil
 }
 
@@ -300,6 +310,10 @@ func (f *Fake) PRHeadSHA(_ context.Context, number int) (string, error) {
 	defer f.mu.Unlock()
 	if f.Err != nil {
 		return "", f.Err
+	}
+	if seq := f.HeadSeq[number]; len(seq) > 0 {
+		f.HeadSeq[number] = seq[1:]
+		return seq[0], nil
 	}
 	return f.HeadSHA[number], nil
 }
