@@ -490,8 +490,9 @@ type Sprites struct {
 	// exec into a container running as another user, which Compose
 	// healthchecks need.
 	Org string `yaml:"org"`
-	// CPUs and RAM (in GB) are each runner's ceiling. Sprites bill for what
-	// is used, so a high ceiling costs nothing by itself.
+	// CPUs and RAM (in GB) are each sprite's ceiling. CPU is billed on use,
+	// and so is memory up to 16 GB. Above that, Fly bills the whole size asked
+	// for, for as long as the sprite runs.
 	CPUs int `yaml:"cpus"`
 	RAM  int `yaml:"ramGB"`
 	// Fly is the flyctl binary. Empty means fly on PATH, or ~/.fly/bin/fly.

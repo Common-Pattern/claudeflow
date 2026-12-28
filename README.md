@@ -734,7 +734,7 @@ sandbox:
   sprites:
     org: my-fly-org        # a Fly organization with Sprites
     cpus: 16               # each run's sprite; the default is 8
-    ramGB: 32              # the default is 16
+    ramGB: 16              # the default; above 16, the whole size is billed
     # fly: ~/.fly/bin/fly  # flyctl; found on PATH or in ~/.fly/bin otherwise
 ```
 
@@ -767,6 +767,12 @@ the host's Claude login: list a credential in `sandbox.env` and give it to
 unit holding `CLAUDE_CODE_OAUTH_TOKEN`. That and `gh`'s token reach the
 container by name, over the stdin of the command that starts it, never in a
 command line. flyctl runs as the operator's own login.
+
+**What a sprite costs.** A sprite is billed only while it runs. CPU is billed on
+use, so a high `cpus` costs nothing by itself. Memory is billed on use only up
+to `ramGB: 16`: above that, Fly bills the whole size asked for, for every
+second the sprite runs, used or not. The same holds for `actions.sprites`. See
+[Fly's pricing](https://docs.fly.io/sprites/sprites-2/overview).
 
 **What a run sees.** The same as in a container on this host, with
 `localhost` service addresses inside the sprite. The transcript is pulled from the
@@ -882,7 +888,7 @@ actions:
   sprites:
     org: my-sprites-org   # a Fly organization that issues Sprites 2
     cpus: 16              # each runner's ceiling; billed on use (default 8)
-    ramGB: 32             # (default 16)
+    ramGB: 16             # the default; above 16, the whole size is billed
   bake:
     script: ci/sprite-bake.sh   # optional; installs what jobs need
     every: 168h                 # the default
