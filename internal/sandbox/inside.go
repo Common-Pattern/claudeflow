@@ -225,6 +225,9 @@ func cleanNestedEngine(ctx context.Context, note func(string, ...any)) {
 		{"pod", "rm", "--all", "--force"},
 		{"volume", "prune", "--force"},
 		{"network", "prune", "--force"},
+		// Images are what the storage is kept for, but every rebuild leaves
+		// untagged ones behind: a week of them is cache enough.
+		{"image", "prune", "--force", "--filter", "until=168h"},
 	} {
 		if out, err := exec.CommandContext(ctx, "podman", args...).CombinedOutput(); err != nil {
 			note("cleaning the nested engine (podman %s): %v: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))

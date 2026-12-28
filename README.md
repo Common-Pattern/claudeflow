@@ -706,7 +706,8 @@ command line or a file, and the CLI uses it in preference to the shared login.
   saying so.
 - Each slot keeps its nested image storage in a volume, so a stack's images
   are pulled once per slot rather than once per run. Containers, volumes and
-  networks in it are removed before every run.
+  networks in it are removed before every run, as are untagged images over a
+  week old.
 - `compose.env` is not passed into the sandbox: it exists to point Compose at
   the host's engine, and there the engine is the nested one. Service addresses
   in `CLAUDEFLOW_URL_<SERVICE>` are on `localhost`, inside the sandbox.

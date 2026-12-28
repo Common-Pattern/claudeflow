@@ -191,6 +191,11 @@ func (k Keeper) clearDeadRuns() ([]string, error) {
 		if k.Alive == nil {
 			continue
 		}
+		// A sandboxed run has no process of its own on this host, so its PID
+		// says nothing. serve knows how to ask after it, and reaps it.
+		if r.Sandbox != "" {
+			continue
+		}
 		k.logf("clearing stale run record %s", r.ID())
 		if !k.DryRun {
 			if err := k.Store.DeleteRun(r.ID()); err != nil {

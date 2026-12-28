@@ -269,6 +269,23 @@ func TestKeepsLiveRunRecords(t *testing.T) {
 	}
 }
 
+// A run in a container or on a sprite has no PID here; having none does not
+// make it dead.
+func TestKeepsSandboxedRunRecords(t *testing.T) {
+	e := newEnv(t)
+	if err := e.store.SaveRun(state.Run{Kind: state.KindPlan, Ref: 9, Sandbox: "claudeflow-x-plan-9", Started: time.Now()}); err != nil {
+		t.Fatalf("SaveRun: %v", err)
+	}
+	e.keeper.Alive = func(int) bool { return false }
+	rep, err := e.keeper.Run(t.Context())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(rep.ClearedRuns) != 0 {
+		t.Errorf("cleared %v, a sandboxed run", rep.ClearedRuns)
+	}
+}
+
 func TestDeletesOldLogsOnly(t *testing.T) {
 	e := newEnv(t)
 	now := time.Now()

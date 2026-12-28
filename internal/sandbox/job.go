@@ -22,10 +22,6 @@ func RunJob(ctx context.Context, args []string) (int, error) {
 	defer stop()
 	note := func(format string, a ...any) { fmt.Fprintf(os.Stderr, "claudeflow: "+format+"\n", a...) }
 	cleanNestedEngine(ctx, note)
-	// Images are kept for the next job, but not for ever.
-	if _, err := podman(ctx, "image", "prune", "--force", "--filter", "until=168h"); err != nil {
-		note("pruning old images: %v", err)
-	}
 	serveAPI(ctx, note)
 	checks := &Healthchecks{Podman: podman, Every: time.Second}
 	go checks.Run(ctx)
