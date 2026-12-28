@@ -351,6 +351,9 @@ type Sandbox struct {
 	// Remote is what a run clones and pushes. Defaults to the repository on
 	// github.com over HTTPS.
 	Remote string `yaml:"remote"`
+	// Limits caps each run's container, its nested stack included, and each
+	// bake, for SandboxContainer.
+	Limits ContainerLimits `yaml:"limits"`
 	// Bake keeps an image of the project ready to start runs from.
 	Bake Bake `yaml:"bake"`
 	// Sprites says which Fly Sprites runs happen on, for SandboxSprites.
@@ -452,7 +455,7 @@ func (d Data) Enabled() bool { return d.Script != "" || d.Dir != "" }
 // that is, and what is already installed on it, is decided here and never in
 // the workflow.
 type Actions struct {
-	// Runner is where jobs run: ActionsSprites, or empty for nowhere, in
+	// Runner is where jobs run: ActionsSprites, ActionsPodman, or empty for nowhere, in
 	// which case claudeflow leaves the repository's jobs alone.
 	Runner string `yaml:"runner"`
 	// Labels are what each runner registers with. A queued job is taken only
@@ -470,6 +473,9 @@ type Actions struct {
 	Idle time.Duration `yaml:"idle"`
 	// Sprites says which Fly Sprites to run on.
 	Sprites Sprites `yaml:"sprites"`
+	// Limits caps each container a job runs in on this host, for
+	// ActionsPodman.
+	Limits ContainerLimits `yaml:"limits"`
 	// Bake keeps a runner image with the project's dependencies in place.
 	Bake ActionsBake `yaml:"bake"`
 }
@@ -479,7 +485,49 @@ const (
 	// ActionsSprites runs every job on a fresh Fly Sprite, forked from a
 	// checkpoint of the repository's own runner base, or of its bake.
 	ActionsSprites = "sprites"
+	// ActionsPodman runs every job in a fresh container on this host, with an
+	// engine of its own nested in it for the job's containers.
+	ActionsPodman = "podman"
 )
+
+// ContainerLimits is the most a container on this host may use, whether it holds an
+// agent's run or an Actions job, everything nested in it included. They have
+// defaults, so that no configuration leaves the host unprotected by omission;
+// 0 is no limit.
+type ContainerLimits struct {
+	// CPUs is how many CPUs' worth of time it gets, as a cgroup quota.
+	CPUs int `yaml:"cpus"`
+	// RAM is in GB. Going over it kills something in the container, not the
+	// host's other work.
+	RAM int `yaml:"ramGB"`
+}
+
+// defaultLimits is what a container gets when its configuration says nothing.
+var defaultLimits = ContainerLimits{CPUs: 8, RAM: 8}
+
+// Args is the limits as podman run and podman build take them.
+func (l ContainerLimits) Args() []string {
+	var args []string
+	if l.CPUs > 0 {
+		// A quota, not a CPU list: containers nested in this one lose a list,
+		// but Node and Go size themselves by a quota they inherit.
+		args = append(args, "--cpu-period=100000", "--cpu-quota="+strconv.Itoa(l.CPUs*100000))
+	}
+	if l.RAM > 0 {
+		// No swap on top: what goes over its share fails, rather than
+		// slowing everything on the host.
+		mem := strconv.Itoa(l.RAM) + "g"
+		args = append(args, "--memory="+mem, "--memory-swap="+mem)
+	}
+	return args
+}
+
+func (l ContainerLimits) validate(key string) error {
+	if l.CPUs < 0 || l.RAM < 0 {
+		return fmt.Errorf("%w: %s.cpus and %s.ramGB must not be negative; 0 is no limit", ErrInvalid, key, key)
+	}
+	return nil
+}
 
 // Enabled reports whether claudeflow runs the repository's Actions jobs.
 func (a Actions) Enabled() bool { return a.Runner != "" }
@@ -632,13 +680,14 @@ func Default() Config {
 		Slots:   Slots{Min: 1, Max: 4},
 		Compose: Compose{ProjectPrefix: "cf", ReadyTimeout: 5 * time.Minute},
 		Agent:   Agent{Command: "claude", Model: "opus"},
-		Sandbox: Sandbox{Kind: SandboxLocal, Bin: "podman", Bake: Bake{Every: 24 * time.Hour}, Sprites: Sprites{CPUs: 8, RAM: 16}},
+		Sandbox: Sandbox{Kind: SandboxLocal, Bin: "podman", Bake: Bake{Every: 24 * time.Hour}, Sprites: Sprites{CPUs: 8, RAM: 16}, Limits: defaultLimits},
 		Data:    Data{MaxAge: 24 * time.Hour},
 		Actions: Actions{
 			Labels:  []string{"self-hosted", "Linux", "X64"},
 			Max:     4,
 			Idle:    5 * time.Minute,
 			Sprites: Sprites{CPUs: 8, RAM: 16},
+			Limits:  defaultLimits,
 			Bake:    ActionsBake{Every: 7 * 24 * time.Hour},
 		},
 		Merge: MergeAuto,
@@ -797,6 +846,9 @@ func (c Config) Validate() error {
 		if c.Sandbox.Bin != "podman" {
 			return fmt.Errorf("%w: sandbox.bin must be podman — a run's own stack needs podman nested inside rootless podman", ErrInvalid)
 		}
+		if err := c.Sandbox.Limits.validate("sandbox.limits"); err != nil {
+			return err
+		}
 		if c.Sandbox.Bake.Every < 0 {
 			return fmt.Errorf("%w: sandbox.bake.every must not be negative; 0 turns baking off", ErrInvalid)
 		}
@@ -816,6 +868,9 @@ func (c Config) Validate() error {
 		}
 	default:
 		return fmt.Errorf("%w: sandbox.kind must be %q, %q or %q, not %q", ErrInvalid, SandboxLocal, SandboxContainer, SandboxSprites, c.Sandbox.Kind)
+	}
+	if c.Sandbox.Kind != SandboxContainer && c.Sandbox.Limits != defaultLimits {
+		return fmt.Errorf("%w: sandbox.limits needs sandbox.kind %q, not %q", ErrInvalid, SandboxContainer, c.Sandbox.Kind)
 	}
 	if c.Data.Enabled() {
 		if c.Data.Dir == "" || c.Data.Script == "" {
@@ -854,14 +909,27 @@ func (a Actions) validate() error {
 	case "":
 		return nil
 	case ActionsSprites:
+		if a.Sprites.Org == "" {
+			return fmt.Errorf("%w: actions.sprites.org is required: the Fly organization runners are made in", ErrInvalid)
+		}
+		if a.Sprites.CPUs <= 0 || a.Sprites.RAM <= 0 {
+			return fmt.Errorf("%w: actions.sprites.cpus and actions.sprites.ramGB must be positive", ErrInvalid)
+		}
+		if a.Limits != defaultLimits {
+			return fmt.Errorf("%w: actions.limits has no effect with actions.runner %q; actions.sprites sizes a sprite", ErrInvalid, ActionsSprites)
+		}
+	case ActionsPodman:
+		if err := a.Limits.validate("actions.limits"); err != nil {
+			return err
+		}
+		if a.Sprites.Org != "" {
+			return fmt.Errorf("%w: actions.sprites has no effect with actions.runner %q", ErrInvalid, ActionsPodman)
+		}
+		if a.Bake.Script != "" {
+			return fmt.Errorf("%w: actions.bake has no effect with actions.runner %q, whose runners keep their caches between jobs", ErrInvalid, ActionsPodman)
+		}
 	default:
-		return fmt.Errorf("%w: actions.runner must be %q, or left out, not %q", ErrInvalid, ActionsSprites, a.Runner)
-	}
-	if a.Sprites.Org == "" {
-		return fmt.Errorf("%w: actions.sprites.org is required: the Fly organization runners are made in", ErrInvalid)
-	}
-	if a.Sprites.CPUs <= 0 || a.Sprites.RAM <= 0 {
-		return fmt.Errorf("%w: actions.sprites.cpus and actions.sprites.ramGB must be positive", ErrInvalid)
+		return fmt.Errorf("%w: actions.runner must be %q or %q, or left out, not %q", ErrInvalid, ActionsSprites, ActionsPodman, a.Runner)
 	}
 	if a.Max <= 0 {
 		return fmt.Errorf("%w: actions.max must be positive", ErrInvalid)

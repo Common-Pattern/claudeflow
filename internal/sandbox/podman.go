@@ -19,6 +19,8 @@ const storagePath = "/var/lib/containers"
 
 // Podman starts and inspects sandbox containers on the host's rootless podman.
 type Podman struct {
+	// Limits are podman options that cap each run's container.
+	Limits []string
 	// Bin is the podman binary. Empty means "podman".
 	Bin string
 	// Image is what every sandbox starts from.
@@ -149,6 +151,7 @@ func (p Podman) RunArgs(s Start) []string {
 	for _, name := range p.passed(s) {
 		args = append(args, "--env", name)
 	}
+	args = append(args, p.Limits...)
 	image := p.Image
 	if s.Image != "" {
 		image = s.Image

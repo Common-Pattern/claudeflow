@@ -716,6 +716,22 @@ command line or a file, and the CLI uses it in preference to the shared login.
 - Landing works from a checkout of its own under `paths.worktrees`, reset to
   the pushed branch each time; no agent runs in it.
 
+**Limits.** Each run's container, its stack included, may use 8 CPUs and 8 GB
+unless `sandbox.limits` says otherwise, and so may a bake. A run that goes over
+its memory has a process killed; the host's other work is not touched. The most
+runs can take together is the limit times `limits.maxBuilds` plus
+`limits.maxPlanning`. A local run (`sandbox.kind: local`) is not a container,
+and nothing limits it.
+
+```yaml
+sandbox:
+  kind: container
+  image: localhost/myproject-sandbox
+  limits:
+    cpus: 4
+    ramGB: 6              # 0 is no limit
+```
+
 ### Running every run on a sprite
 
 `sandbox.kind: sprites` runs the container sandbox's container, unchanged, on
@@ -876,9 +892,11 @@ starts in seconds.
 
 ## Running the repository's Actions jobs
 
-claudeflow can also run the repository's own GitHub Actions jobs, on **Fly
-Sprites**: one fresh sprite per job, destroyed when the job ends. It is off
-unless `actions.runner` is set.
+claudeflow can also run the repository's own GitHub Actions jobs, one fresh
+machine per job: a **Fly Sprite** with `actions.runner: sprites`, or a
+**container on this host** with `actions.runner: podman`. It is off unless
+`actions.runner` is set. Jobs reach both the same way, through a runner scale
+set, so switching between them strands no queued job.
 
 ```yaml
 actions:
@@ -959,6 +977,38 @@ it is the point past which more concurrency stops making the suite faster.
 `claudeflow actions bake` and `claudeflow actions base` build one in the
 foreground. `claudeflow actions serve` runs the jobs and nothing else, even
 where the configuration also describes issue work that this host should not do.
+
+### On this host
+
+```yaml
+actions:
+  runner: podman
+  max: 2                  # jobs at once; the rest wait
+  parallelism: 4          # optional; reaches every job as CI_PARALLELISM
+  limits:                 # each job's ceiling; these are the defaults
+    cpus: 8
+    ramGB: 8              # a job that goes over it is killed
+```
+
+It needs rootless podman and nothing else. Each job runs in a new container,
+with a podman of its own nested inside for the job's containers, networks and
+ports, as in the container sandbox. `docker` there is podman, and `podman
+compose` is Docker Compose. Set `max` and `limits` for what the host can
+spare beside agent runs: together they are the most jobs can take.
+
+- **What is kept.** Each of the `max` slots has two volumes, named for the
+  repository: the nested podman's images, and the runner's work directory. A
+  job finds the images, package store and tool cache its slot's last job left,
+  so there is no bake, and `actions.bake` is refused. Containers, volumes and
+  networks are removed before every job, as are untagged images over a week old.
+- **The runner image**, `localhost/cf-<owner>-<name>-runner`, is built by
+  `serve` from Containerfiles shipped in claudeflow, and again every week, as
+  GitHub turns away runners that fall too far behind. `claudeflow actions base`
+  builds it by hand.
+- **It isolates workloads; it is not a security boundary**, like the sandbox.
+- **Leaving sprites.** Nothing removes the sprites a repository had made under
+  `runner: sprites`. They sleep, and cost only their storage, until you destroy
+  them.
 
 **A repository that only wants its jobs run** needs no Compose file, agent or
 user. Leave out `compose.file`: a configuration with `actions:` and no Compose

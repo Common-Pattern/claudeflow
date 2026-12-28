@@ -71,6 +71,7 @@ Commands:
   version        print version information
   inbox          (run by a run's agent hooks) hand over comments made during it
   sandbox-run    (run inside a sandbox container) prepare a run and start its agent
+  actions-run    (run inside a runner container) prepare its podman and run one Actions job
 
 Flags:
   -c path        config file (default: claudeflow.yaml, then .claudeflow.yaml)
@@ -117,6 +118,16 @@ func run() error {
 		code, err := sandbox.Inside(context.Background(), rest[0])
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "claudeflow sandbox:", err)
+		}
+		os.Exit(code)
+	}
+
+	// actions-run is a runner container's command, as sandbox-run is a
+	// sandbox's.
+	if cmd == "actions-run" {
+		code, err := sandbox.RunJob(context.Background(), rest)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "claudeflow actions-run:", err)
 		}
 		os.Exit(code)
 	}

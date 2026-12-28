@@ -11,5 +11,11 @@ import _ "embed"
 //go:embed Containerfile
 var Containerfile []byte
 
+// RunnerContainerfile builds the image Actions jobs run in on this host, FROM
+// Tag.
+//
+//go:embed Containerfile.runner
+var RunnerContainerfile []byte
+
 // Tag is what Containerfile is built as.
 const Tag = "localhost/claudeflow-sandbox"

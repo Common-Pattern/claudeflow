@@ -39,6 +39,8 @@ const (
 
 // Baker builds and tracks one project's baked image.
 type Baker struct {
+	// Limits are podman options that cap the build.
+	Limits []string
 	// Podman is the podman binary. Empty means "podman".
 	Podman string
 	// Base is the sandbox image a bake is built from.
@@ -280,6 +282,7 @@ func (b Baker) build(ctx context.Context, logPath string) (Record, error) {
 	defer os.RemoveAll(work)
 
 	args := []string{"build", "--pull=never", "--tag", b.Name, "--file", filepath.Join(work, "Containerfile")}
+	args = append(args, b.Limits...)
 
 	// Every bake starts from the sandbox image, and an image builds on
 	// nothing that will not be used again: a bake carries one layer of its

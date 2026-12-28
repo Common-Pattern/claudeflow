@@ -65,7 +65,21 @@ func (p *Pool) sprites(ctx context.Context, prefix string) ([]string, error) {
 	return p.client().List(ctx, prefix)
 }
 
-func (p *Pool) destroy(ctx context.Context, name string) error { return p.client().Destroy(ctx, name) }
+// machines lists the sprites or containers runners were started in.
+func (p *Pool) machines(ctx context.Context) ([]string, error) {
+	if p.local() {
+		return p.containers(ctx)
+	}
+	return p.sprites(ctx, p.jobPrefix())
+}
+
+func (p *Pool) destroy(ctx context.Context, name string) error {
+	if p.local() {
+		_, err := p.podman(ctx, "rm", "--force", "--ignore", "--time", "0", "--volumes", name)
+		return err
+	}
+	return p.client().Destroy(ctx, name)
+}
 
 // checkpoint takes a checkpoint of a sprite and returns its id.
 func (p *Pool) checkpoint(ctx context.Context, name, comment string) (string, error) {

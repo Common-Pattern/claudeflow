@@ -18,6 +18,14 @@ func runActions(ctx context.Context, cfg config.Config, src configSource, args [
 		return errors.New("this project runs no Actions jobs: set actions.runner in its configuration")
 	}
 	p := actions.New(cfg, logf)
+	if cfg.Actions.Runner == config.ActionsPodman && len(args) == 1 {
+		switch args[0] {
+		case "base":
+			return p.BuildLocal(ctx)
+		case "bake":
+			return errors.New("actions.runner podman has no bake: its runners keep their caches between jobs")
+		}
+	}
 	switch {
 	case len(args) == 0:
 		for _, l := range p.Summary(ctx, time.Now()) {

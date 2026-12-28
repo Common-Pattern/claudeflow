@@ -1,0 +1,21 @@
+# A GitHub Actions runner for `actions.runner: podman`: claudeflow's sandbox
+# image with the runner added. claudeflow builds it on the host, one image per
+# repository, and runs one job in each container it starts from it.
+FROM localhost/claudeflow-sandbox
+USER root
+# What GitHub's own images lead a workflow to expect, beside the sandbox's own.
+RUN dnf -y install --setopt=install_weak_deps=False \
+      curl tar gzip xz unzip zip which hostname procps-ng util-linux python3 openssl findutils diffutils \
+ && dnf clean all \
+ && ln -sf "$(command -v podman)" /usr/local/bin/docker
+RUN mkdir -p /opt/actions-runner && cd /opt/actions-runner \
+ && rv=$(curl -fsSL https://api.github.com/repos/actions/runner/releases/latest | jq -r .tag_name | sed s/^v//) \
+ && curl -fsSL "https://github.com/actions/runner/releases/download/v$rv/actions-runner-linux-x64-$rv.tar.gz" | tar xz \
+ && ./bin/installdependencies.sh > /dev/null \
+ && dnf clean all \
+ && RUNNER_ALLOW_RUNASROOT=1 ./config.sh --version
+# The podman image runs containers on its own network and namespaces unless
+# told otherwise. A job's get their own, as on any host, so ports publish.
+RUN printf '[containers]\nnetns = "private"\nipcns = "private"\nutsns = "private"\n' \
+      > /etc/containers/containers.conf.d/60-claudeflow-runner.conf
+WORKDIR /opt/actions-runner

@@ -3,6 +3,7 @@ package doctor
 import (
 	"context"
 
+	"github.com/Common-Pattern/claudeflow/internal/config"
 	"github.com/Common-Pattern/claudeflow/internal/hostlogin"
 	"github.com/Common-Pattern/claudeflow/internal/sprites"
 )
@@ -13,6 +14,12 @@ import (
 // nothing takes them.
 func checkActions(ctx context.Context, o Options) Result {
 	const name = "actions runners"
+	if o.Cfg.Actions.Runner == config.ActionsPodman {
+		if _, err := o.look()("podman"); err != nil {
+			return Result{name, Fail, "podman not found", "install podman: actions.runner is podman"}
+		}
+		return Result{name, OK, "containers on this host", ""}
+	}
 	fly := sprites.FlyBin(o.Cfg.Actions.Sprites.Fly)
 	if _, err := o.look()(fly); err != nil {
 		return Result{name, Fail, "flyctl not found",

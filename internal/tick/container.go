@@ -50,6 +50,7 @@ func NewContainerSandbox(e Engine) (Sandbox, error) {
 		Repo:   e.Cfg.Repo,
 		Pass:   c.Env,
 		Self:   self,
+		Limits: c.Limits.Args(),
 	}
 	cs := containerSandbox{e: e, p: p}
 	if c.Baking() {
@@ -86,6 +87,7 @@ func NewBaker(cfg config.Config, st *state.Store, log func(string, ...any)) bake
 		Install: cfg.Hooks.Install,
 		Warm:    cfg.Hooks.Warm,
 		Every:   cfg.Sandbox.Bake.Every,
+		Limits:  cfg.Sandbox.Limits.Args(),
 		Watch:   watch,
 		Dir:     filepath.Join(st.Dir(), "bake"),
 		Log:     log,

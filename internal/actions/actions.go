@@ -1,5 +1,6 @@
-// Package actions runs a repository's GitHub Actions jobs on Fly Sprites, one
-// fresh sprite per job, for that repository alone.
+// Package actions runs a repository's GitHub Actions jobs, each on a fresh Fly
+// Sprite or in a fresh container on this host (see podman.go), for that
+// repository alone.
 //
 // claudeflow is per repository, and so is this. The runners are registered on
 // the repository through gh's own login, so they can take its jobs and no
@@ -91,6 +92,9 @@ type runner struct {
 	started time.Time
 	// phase is starting, waiting, running or done.
 	phase string
+	// slot is which of this host's caches a container runner has; 0 on
+	// sprites.
+	slot int
 }
 
 func (p *Pool) logf(format string, args ...any) {
@@ -117,9 +121,14 @@ func randHex(n int) string {
 // Serve runs the repository's jobs until ctx ends. Runners live when it ends
 // are left running; the next Serve reaps them once their jobs finish.
 func (p *Pool) Serve(ctx context.Context) {
-	p.logf("actions: running %s jobs labelled [%s] on %s sprites (at most %d at once)",
-		p.Repo, strings.Join(p.Cfg.Labels, " "), p.Cfg.Sprites.Org, p.Cfg.Max)
-	go p.images(ctx)
+	where := p.Cfg.Sprites.Org + " sprites"
+	images := p.images
+	if p.local() {
+		where, images = "this host's podman", p.localImages
+	}
+	p.logf("actions: running %s jobs labelled [%s] on %s (at most %d at once)",
+		p.Repo, strings.Join(p.Cfg.Labels, " "), where, p.Cfg.Max)
+	go images(ctx)
 	go p.every(ctx, reapEvery, p.reap)
 	go p.every(ctx, reconcileEvery, p.reconcile)
 	failed := ""
@@ -337,6 +346,9 @@ func (p *Pool) finish(ctx context.Context, r *runner) {
 	}
 	p.done[r.name] = time.Now()
 	p.mu.Unlock()
+	if p.local() {
+		p.reconcile(ctx) // a job may be waiting for this runner's slot
+	}
 }
 
 // owned is the runners this process started that are live or just
@@ -393,7 +405,7 @@ func (p *Pool) countInherited(ctx context.Context) {
 // destroyed only once its registration is gone, and GitHub refuses to delete
 // a busy runner's registration.
 func (p *Pool) reap(ctx context.Context) {
-	names, err := p.sprites(ctx, p.jobPrefix())
+	names, err := p.machines(ctx)
 	if err != nil {
 		return
 	}
@@ -463,6 +475,9 @@ func (p *Pool) Live() []string {
 
 // Summary is what status says about the repository's runners.
 func (p *Pool) Summary(ctx context.Context, now time.Time) []string {
+	if p.local() {
+		return p.localSummary(ctx, now)
+	}
 	var lines []string
 	base, ok := p.loadImage("base")
 	if due, why := p.BaseDue(); due {

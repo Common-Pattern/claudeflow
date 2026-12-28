@@ -225,6 +225,10 @@ func toStart(live map[string]*runner, inherited, wanted, most int) int {
 // reconcile starts runners until there is one for every job assigned to the
 // scale set.
 func (p *Pool) reconcile(ctx context.Context) {
+	if p.local() {
+		p.reconcileLocal(ctx)
+		return
+	}
 	src, err := p.Source()
 	if err != nil {
 		p.waitingFor(fmt.Sprintf("%v; jobs wait for it", err))
