@@ -142,3 +142,25 @@ func TestWriteRejectsAPathAsAThread(t *testing.T) {
 		}
 	}
 }
+
+// The agent CLI reports a command that exited non-zero as a different event,
+// and expects the answer to name it.
+func TestHookHandsOverAfterAFailedToolCall(t *testing.T) {
+	dir := t.TempDir()
+	if Pending(dir) {
+		t.Fatal("an empty inbox is pending")
+	}
+	if err := Write(dir, msg("issue-12", t0, "Stop.")); err != nil {
+		t.Fatal(err)
+	}
+	if !Pending(dir) {
+		t.Fatal("a written message is not pending")
+	}
+	specific, _ := hook(t, dir, "PostToolUseFailure")["hookSpecificOutput"].(map[string]any)
+	if specific["hookEventName"] != "PostToolUseFailure" || specific["additionalContext"] == nil {
+		t.Fatalf("answer = %v", specific)
+	}
+	if Pending(dir) {
+		t.Error("a message handed over is still pending")
+	}
+}

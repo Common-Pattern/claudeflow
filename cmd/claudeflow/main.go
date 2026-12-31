@@ -35,6 +35,7 @@ import (
 	"github.com/Common-Pattern/claudeflow/internal/state"
 	"github.com/Common-Pattern/claudeflow/internal/tick"
 	"github.com/Common-Pattern/claudeflow/internal/transcripts"
+	"github.com/Common-Pattern/claudeflow/internal/verify"
 )
 
 // Set by the linker at release time; see .goreleaser.yaml.
@@ -70,6 +71,8 @@ Commands:
   labels         create or update the labels in the repository
   version        print version information
   inbox          (run by a run's agent hooks) hand over comments made during it
+  verify [wait]  (run by a run's agent) run the project's full check, or rejoin
+                 the one already running
   sandbox-run    (run inside a sandbox container) prepare a run and start its agent
   actions-run    (run inside a runner container) prepare its podman and run one Actions job
 
@@ -106,6 +109,18 @@ func run() error {
 	// CLAUDEFLOW_INBOX.
 	if cmd == "inbox" {
 		return runInbox()
+	}
+
+	// verify is run by a run's agent, and finds what it needs as inbox does.
+	if cmd == "verify" {
+		code, err := runVerify(rest)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "claudeflow verify:", err)
+			if code == 0 {
+				code = 1
+			}
+		}
+		os.Exit(code)
 	}
 
 	// sandbox-run is a sandbox container's command: claudeflow's own binary,
@@ -714,4 +729,21 @@ func runInbox() error {
 		fmt.Fprintln(os.Stderr, "claudeflow inbox:", err)
 	}
 	return nil
+}
+
+// runVerify runs the project's full check for an agent, or, as `verify
+// supervise`, is the process that check runs under.
+func runVerify(args []string) (int, error) {
+	if len(args) == 2 && args[0] == "supervise" {
+		return 0, verify.Supervise(args[1])
+	}
+	rejoin := len(args) == 1 && args[0] == "wait"
+	if len(args) > 0 && !rejoin {
+		return verify.ExitUsage, errors.New("usage: claudeflow verify [wait]")
+	}
+	c, err := verify.FromEnv()
+	if err != nil {
+		return verify.ExitUsage, err
+	}
+	return c.Run(context.Background(), rejoin)
 }

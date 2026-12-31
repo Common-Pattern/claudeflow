@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/Common-Pattern/claudeflow/internal/forge"
 	"github.com/Common-Pattern/claudeflow/internal/inbox"
 	"github.com/Common-Pattern/claudeflow/internal/runner"
 	"github.com/Common-Pattern/claudeflow/internal/state"
+	"github.com/Common-Pattern/claudeflow/internal/verify"
 )
 
 // thread is one conversation a run answers to.
@@ -141,7 +143,7 @@ func (e Engine) inboxArgs(r state.Run) (runner.Env, []string) {
 	if !takesInbox(r.Kind) {
 		return nil, nil
 	}
-	self, err := os.Executable()
+	self, err := selfPath()
 	if err != nil {
 		e.logf("%s: inbox off: cannot find the claudeflow binary: %v", r.ID(), err)
 		return nil, nil
@@ -151,7 +153,8 @@ func (e Engine) inboxArgs(r state.Run) (runner.Env, []string) {
 }
 
 // hookSettings is the agent CLI settings document that runs command after
-// every tool call and on every attempt to finish.
+// every tool call and on every attempt to finish. The CLI reports a call that
+// failed, a command that exited non-zero included, as an event of its own.
 func hookSettings(command string) string {
 	type hook struct {
 		Type    string `json:"type"`
@@ -163,10 +166,50 @@ func hookSettings(command string) string {
 	}
 	run := []hook{{Type: "command", Command: command}}
 	raw, _ := json.Marshal(map[string]any{"hooks": map[string][]matcher{
-		"PostToolUse": {{Matcher: "*", Hooks: run}},
-		"Stop":        {{Hooks: run}},
+		"PostToolUse":        {{Matcher: "*", Hooks: run}},
+		"PostToolUseFailure": {{Matcher: "*", Hooks: run}},
+		"Stop":               {{Hooks: run}},
 	}})
 	return string(raw)
+}
+
+// verifyNote tells the agent how the full check behaves. It is here for the
+// reason inboxNote is: a project's own skills must not leave it out.
+const verifyNote = `
+
+## Running the full check
+
+` + "`$CLAUDEFLOW_VERIFY`" + ` runs the project's full check through claudeflow. Use it rather than the command it wraps, and give the call your longest command timeout (600000 ms). It prints only the result and, on failure, the lines that matter, with the path of the full output: do not redirect or pipe it.
+
+The check runs on its own, so it is never cut off by a command timeout. Exit code 75 means the wait ended and the check did not: a comment arrived, or ten minutes were nearly up. That is neither a pass nor a failure. Read what it says, then run ` + "`$CLAUDEFLOW_VERIFY`" + ` again: it rejoins the same check, or starts over if you have changed files since. Do not finish while the check is unfinished.
+`
+
+// selfPath is this binary as runs know it: with links resolved, because that
+// is the path it is mounted at in a sandbox.
+func selfPath() (string, error) {
+	self, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	if resolved, err := filepath.EvalSymlinks(self); err == nil {
+		self = resolved
+	}
+	return self, nil
+}
+
+// verifyEnv is what a run is told of the project's check: claudeflow's own
+// wrapper as the command to run, and the command it wraps.
+//
+// Agents run it as $CLAUDEFLOW_VERIFY, unquoted, which a shell splits on
+// spaces and does not unquote. A binary at a path that would not survive that
+// leaves the project's command there unwrapped.
+func (e Engine) verifyEnv() runner.Env {
+	command := e.Cfg.Hooks.Verify
+	self, err := selfPath()
+	if command == "" || err != nil || strings.ContainsAny(self, " \t\n*?[") {
+		return runner.Env{verify.EnvVerify: command}
+	}
+	return runner.Env{verify.EnvVerify: self + " verify", verify.EnvCommand: command}
 }
 
 func shellQuote(s string) string {
@@ -174,9 +217,14 @@ func shellQuote(s string) string {
 }
 
 // systemPrompt is what a run is given as --append-system-prompt: the skill,
-// then the project's note, then the inbox note when the run has an inbox.
+// then the project's note, then how to run the full check, then the inbox note
+// when the run has an inbox.
 func (e Engine) systemPrompt(k state.Kind, instructions []byte) string {
-	return withInbox(k, withNote(instructions, e.Cfg.Agent.PromptNote))
+	prompt := withNote(instructions, e.Cfg.Agent.PromptNote)
+	if _, wrapped := e.verifyEnv()[verify.EnvCommand]; wrapped && k.HoldsSlot() {
+		prompt = append(prompt, verifyNote...)
+	}
+	return withInbox(k, prompt)
 }
 
 // withNote appends the project's note under its own heading, so the agent can

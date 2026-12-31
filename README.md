@@ -317,6 +317,30 @@ waiting on checks with no agent alive — is still acted on afterwards, as if
 the run had not been there: the issue is re-queued, or the pull request
 revised.
 
+A comment also ends the wait on a full check, which would otherwise hold it back
+for as long as the check takes: see the next section.
+
+### The full check runs beside the agent
+
+`hooks.verify` is the project's full check. In a run, `CLAUDEFLOW_VERIFY` is
+`claudeflow verify`, which runs it, and `CLAUDEFLOW_VERIFY_COMMAND` is the
+command from the configuration. The check runs in a process of its own and
+`claudeflow verify` waits for it, so a check may take longer than the agent CLI
+lets one command run.
+
+- It prints the result and, on a failure, the lines that report one and the end
+  of the output, with the path of the whole. Its exit code is the check's own.
+- Exit code 75 means the wait ended before the check did: a comment arrived, or
+  nine and a half minutes passed. The check goes on, and running
+  `$CLAUDEFLOW_VERIFY` again rejoins it.
+- If files have changed since the check started, running it again stops it and
+  starts over, so a pass is always for the code as it is. For a check that
+  rewrites tracked files every time, `$CLAUDEFLOW_VERIFY wait` rejoins it
+  regardless.
+
+The agent is told all this in its system prompt, whichever skills the project
+uses.
+
 ## Configuration
 
 claudeflow reads one YAML file. Every key not shown has a default.
@@ -720,7 +744,7 @@ command line or a file, and the CLI uses it in preference to the shared login.
 **Limits.** Each run's container, its stack included, may use 8 CPUs and 8 GB
 unless `sandbox.limits` says otherwise, and so may a bake. A run that goes over
 its memory has a process killed; the host's other work is not touched. The most
-runs can take together is the limit times `limits.maxBuilds` plus
+memory runs can take together is the limit times `limits.maxBuilds` plus
 `limits.maxPlanning`. A local run (`sandbox.kind: local`) is not a container,
 and nothing limits it.
 
@@ -729,9 +753,17 @@ sandbox:
   kind: container
   image: localhost/myproject-sandbox
   limits:
-    cpus: 4
+    cpus: 8               # a ceiling, however idle the host is
+    cpuShares: 512        # the default; its weight when the host is busy
     ramGB: 6              # 0 is no limit
 ```
+
+`cpus` may add up to more than the host has. When the CPUs are all busy,
+`cpuShares` decides who gets them, against 1024 for a container that sets none:
+runs share evenly with each other and give way to the host's other containers.
+Keep a `cpus` ceiling even so. Test runners and compilers start as many workers
+as it allows, and with none they start one per CPU of the host, each taking
+memory out of `ramGB`.
 
 ### Running every run on a sprite
 
@@ -988,6 +1020,7 @@ actions:
   parallelism: 4          # optional; reaches every job as CI_PARALLELISM
   limits:                 # each job's ceiling; these are the defaults
     cpus: 8
+    cpuShares: 512        # weight when the host is busy; see "Limits" above
     ramGB: 8              # a job that goes over it is killed
 ```
 

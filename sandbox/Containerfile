@@ -31,8 +31,10 @@ RUN dnf -y upgrade podman \
 
 # docker-compose is the compose provider: with it installed, `podman compose`
 # hands off to it, through the API socket claudeflow serves inside the sandbox.
-# podman-compose stays as the fallback a project can still choose.
-RUN dnf -y install --setopt=install_weak_deps=False git gh jq nodejs npm docker-compose podman-compose && dnf clean all \
+# podman-compose stays as the fallback a project can still choose. procps-ng is
+# ps, pgrep, pkill and uptime, which agents reach for to manage the servers they
+# start and the base image lacks.
+RUN dnf -y install --setopt=install_weak_deps=False git gh jq procps-ng nodejs npm docker-compose podman-compose && dnf clean all \
  && npm install -g @anthropic-ai/claude-code \
  && npm cache clean --force
 

@@ -10,10 +10,11 @@
 //
 // So each tick writes the operator's new comments into a directory belonging
 // to the run, and the agent CLI's own hooks read them out: after every tool
-// call, a note in the agent's context points it at whatever has arrived, and
-// an attempt to finish with anything unread is turned back. Both hooks run
-// `claudeflow inbox`, which reads files and prints JSON; it never touches the
-// network, so a hook adds nothing measurable to a tool call.
+// call, failed ones included, a note in the agent's context points it at
+// whatever has arrived, and an attempt to finish with anything unread is
+// turned back. Every hook runs `claudeflow inbox`, which reads files and
+// prints JSON; it never touches the network, so a hook adds nothing measurable
+// to a tool call.
 //
 // The note points at the comment rather than carrying it. The agent CLI shows
 // hook context alongside the tool result it follows, and an agent rightly
@@ -143,6 +144,15 @@ func Take(dir string) ([]string, error) {
 	return out, nil
 }
 
+// Pending reports whether anything is waiting to be handed over.
+func Pending(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	names, err := list(filepath.Join(dir, pendingDir))
+	return err == nil && len(names) > 0
+}
+
 // Settle reports, per thread, the newest message the agent was handed, and
 // whether anything is still pending. The tick calls it when a run's process
 // has gone: delivered messages were acted on and must not be replayed;
@@ -234,7 +244,7 @@ func Hook(dir string, in io.Reader, out io.Writer) error {
 	if err := json.NewDecoder(in).Decode(&event); err != nil {
 		return fmt.Errorf("inbox: read hook event: %w", err)
 	}
-	if event.Name != "PostToolUse" && event.Name != "Stop" {
+	if event.Name != "PostToolUse" && event.Name != "PostToolUseFailure" && event.Name != "Stop" {
 		return nil
 	}
 	paths, err := Take(dir)
@@ -258,7 +268,7 @@ func Hook(dir string, in io.Reader, out io.Writer) error {
 		answer = map[string]string{"decision": "block", "reason": note}
 	} else {
 		answer = map[string]any{"hookSpecificOutput": map[string]string{
-			"hookEventName":     "PostToolUse",
+			"hookEventName":     event.Name,
 			"additionalContext": note,
 		}}
 	}

@@ -495,15 +495,20 @@ const (
 // defaults, so that no configuration leaves the host unprotected by omission;
 // 0 is no limit.
 type ContainerLimits struct {
-	// CPUs is how many CPUs' worth of time it gets, as a cgroup quota.
+	// CPUs is the most CPUs' worth of time it gets, as a cgroup quota, however
+	// idle the host is. Tools in it size themselves by this number.
 	CPUs int `yaml:"cpus"`
+	// CPUShares is its weight when the host's CPUs are all busy, as podman's
+	// --cpu-shares: against 1024 for a container that sets none. It costs
+	// nothing on an idle host, which is what lets CPUs be generous.
+	CPUShares int `yaml:"cpuShares"`
 	// RAM is in GB. Going over it kills something in the container, not the
 	// host's other work.
 	RAM int `yaml:"ramGB"`
 }
 
 // defaultLimits is what a container gets when its configuration says nothing.
-var defaultLimits = ContainerLimits{CPUs: 8, RAM: 8}
+var defaultLimits = ContainerLimits{CPUs: 8, CPUShares: 512, RAM: 8}
 
 // Args is the limits as podman run and podman build take them.
 func (l ContainerLimits) Args() []string {
@@ -512,6 +517,9 @@ func (l ContainerLimits) Args() []string {
 		// A quota, not a CPU list: containers nested in this one lose a list,
 		// but Node and Go size themselves by a quota they inherit.
 		args = append(args, "--cpu-period=100000", "--cpu-quota="+strconv.Itoa(l.CPUs*100000))
+	}
+	if l.CPUShares > 0 {
+		args = append(args, "--cpu-shares="+strconv.Itoa(l.CPUShares))
 	}
 	if l.RAM > 0 {
 		// No swap on top: what goes over its share fails, rather than
@@ -525,6 +533,10 @@ func (l ContainerLimits) Args() []string {
 func (l ContainerLimits) validate(key string) error {
 	if l.CPUs < 0 || l.RAM < 0 {
 		return fmt.Errorf("%w: %s.cpus and %s.ramGB must not be negative; 0 is no limit", ErrInvalid, key, key)
+	}
+	// The kernel takes no weight below 2, and none above 262144.
+	if s := l.CPUShares; s != 0 && (s < 2 || s > 262144) {
+		return fmt.Errorf("%w: %s.cpuShares must be from 2 to 262144; 0 leaves it at podman's own", ErrInvalid, key)
 	}
 	return nil
 }

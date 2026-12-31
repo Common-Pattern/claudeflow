@@ -89,9 +89,9 @@ func TestActionsOnlyConfig(t *testing.T) {
 func TestSandboxLimits(t *testing.T) {
 	const box = "sandbox:\n  kind: container\n  image: localhost/x\n"
 	for extra, want := range map[string]ContainerLimits{
-		"":                                defaultLimits,
-		"  limits: {ramGB: 6}\n":          {CPUs: 8, RAM: 6},
-		"  limits: {cpus: 0, ramGB: 0}\n": {},
+		"":                       defaultLimits,
+		"  limits: {ramGB: 6}\n": {CPUs: 8, CPUShares: 512, RAM: 6},
+		"  limits: {cpus: 0, cpuShares: 0, ramGB: 0}\n": {},
 	} {
 		cfg, err := Parse([]byte(minimal+box+extra), "/checkout")
 		if err != nil {
@@ -104,7 +104,10 @@ func TestSandboxLimits(t *testing.T) {
 	if _, err := Parse([]byte(minimal+"sandbox:\n  limits: {ramGB: 6}\n"), "/checkout"); !errors.Is(err, ErrInvalid) {
 		t.Errorf("limits on a sandbox that cannot apply them: err = %v", err)
 	}
-	if got := strings.Join(ContainerLimits{CPUs: 4, RAM: 6}.Args(), " "); got != "--cpu-period=100000 --cpu-quota=400000 --memory=6g --memory-swap=6g" {
+	if _, err := Parse([]byte(minimal+box+"  limits: {cpuShares: 1}\n"), "/checkout"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("a weight the kernel refuses: err = %v", err)
+	}
+	if got := strings.Join(ContainerLimits{CPUs: 4, CPUShares: 512, RAM: 6}.Args(), " "); got != "--cpu-period=100000 --cpu-quota=400000 --cpu-shares=512 --memory=6g --memory-swap=6g" {
 		t.Errorf("args = %s", got)
 	}
 }

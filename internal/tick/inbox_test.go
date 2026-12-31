@@ -150,7 +150,7 @@ func TestBuildRunsAreGivenTheInbox(t *testing.T) {
 	if err := json.Unmarshal([]byte(flags[1]), &settings); err != nil {
 		t.Fatalf("settings do not parse: %v", err)
 	}
-	for _, event := range []string{"PostToolUse", "Stop"} {
+	for _, event := range []string{"PostToolUse", "PostToolUseFailure", "Stop"} {
 		m := settings.Hooks[event]
 		if len(m) != 1 || len(m[0].Hooks) != 1 || !strings.HasSuffix(m[0].Hooks[0].Command, "' inbox") {
 			t.Errorf("%s hooks = %+v, want one running claudeflow inbox", event, m)

@@ -3,6 +3,7 @@ package tick
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -762,7 +763,6 @@ func (e Engine) runEnv(s Start, r state.Run) runner.Env {
 		"CLAUDEFLOW_WORKTREE":       r.Worktree,
 		"CLAUDEFLOW_BASE":           e.Cfg.Branches.Base,
 		"CLAUDEFLOW_INTEGRATION":    e.Cfg.Branches.Integration,
-		"CLAUDEFLOW_VERIFY":         e.Cfg.Hooks.Verify,
 		"CLAUDEFLOW_MERGE":          e.Cfg.Merge,
 		"CLAUDEFLOW_LABEL_QUEUED":   l.Queued,
 		"CLAUDEFLOW_LABEL_WORKING":  l.Working,
@@ -772,6 +772,7 @@ func (e Engine) runEnv(s Start, r state.Run) runner.Env {
 		"CLAUDEFLOW_LABEL_REVIEW":   l.Review,
 		"CLAUDEFLOW_LABEL_PLANNING": l.Planning,
 	}
+	maps.Copy(env, e.verifyEnv())
 	if r.Data != "" {
 		env["CLAUDEFLOW_DATA"] = r.Data
 	}
