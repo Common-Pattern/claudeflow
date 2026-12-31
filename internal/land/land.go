@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Common-Pattern/claudeflow/internal/config"
@@ -280,7 +281,7 @@ func (l Lander) ensureStanding(ctx context.Context, closes []int) (pr int, opene
 		// nothing at all — without this the work ships and the issue stays
 		// open.
 		if len(closes) > 0 {
-			if err := l.addClosingRefs(ctx, pr, closes); err != nil {
+			if err := l.updateStanding(ctx, pr, closes, nil); err != nil {
 				l.logf("could not carry closing references onto #%d: %v", pr, err)
 			}
 		}
@@ -398,8 +399,8 @@ func short(sha string) string {
 // branch already, and checking it costs a larger response on every tick.
 const mergedLookback = 100
 
-// ReconcileStanding rebuilds the standing pull request's closing block from
-// what is actually on the integration branch: every pull request merged into
+// ReconcileStanding rebuilds the standing pull request's landed list and
+// closing block from what is actually on the integration branch: every pull request merged into
 // it whose merge commit the standing pull request still carries, which is to
 // say has not reached the base branch yet.
 //
@@ -408,6 +409,9 @@ const mergedLookback = 100
 // loses its references, and the next landing builds on the gap: work ships and
 // its issues stay open, with nothing to show they were dropped. Deriving the
 // block from the merged pull requests on every tick puts them back.
+//
+// The landed list is written only here, so a landing shows up in it on the next
+// tick. It covers pull requests people merged as well as claudeflow's own.
 //
 // It only adds. A reference someone put there by hand is theirs to remove.
 func (l Lander) ReconcileStanding(ctx context.Context) error {
@@ -434,33 +438,42 @@ func (l Lander) ReconcileStanding(ctx context.Context) error {
 		return fmt.Errorf("list pull requests merged into %s: %w", l.Cfg.Branches.Integration, err)
 	}
 	var refs []int
+	var landed []forge.MergedPR
 	for _, m := range merged {
 		if _, ok := pending[m.MergeCommit]; ok {
+			landed = append(landed, m)
 			refs = append(refs, forge.ClosingRefs(m.Body)...)
 		}
 	}
-	if len(refs) == 0 {
+	if len(landed) == 0 {
 		return nil
 	}
-	return l.addClosingRefs(ctx, pr, refs)
+	return l.updateStanding(ctx, pr, refs, landed)
 }
 
-// addClosingRefs merges refs into the standing pull request's closing block.
+// updateStanding merges refs into the standing pull request's closing block,
+// and landed into its list of merged pull requests.
 //
 // Read-modify-write rather than append: several landings accumulate onto one
 // pull request, and each must preserve what the others put there.
-func (l Lander) addClosingRefs(ctx context.Context, pr int, refs []int) error {
+func (l Lander) updateStanding(ctx context.Context, pr int, refs []int, landed []forge.MergedPR) error {
 	body, err := l.Client.PRBody(ctx, pr)
 	if err != nil {
 		return fmt.Errorf("read standing body: %w", err)
 	}
-	updated := forge.WithClosingRefs(body, refs)
+	// A body edited in the browser comes back with CRLF line endings.
+	body = strings.ReplaceAll(body, "\r\n", "\n")
+	updated := forge.WithLanded(forge.WithClosingRefs(body, refs), landed)
 	if updated == body {
 		return nil
 	}
 	if err := l.Client.UpdatePRBody(ctx, pr, updated); err != nil {
 		return fmt.Errorf("update standing body: %w", err)
 	}
-	l.logf("standing pull request #%d now closes %v on merge", pr, forge.ClosingRefs(updated))
+	if now := forge.ClosingRefs(updated); !slices.Equal(now, forge.ClosingRefs(body)) {
+		l.logf("standing pull request #%d now closes %v on merge", pr, now)
+	} else {
+		l.logf("updated the landed list on standing pull request #%d", pr)
+	}
 	return nil
 }

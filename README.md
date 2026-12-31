@@ -1107,6 +1107,13 @@ integration-to-base merge to a human. The operator tests one branch, and
 anything that reached it is something they can see. `branches.base` is never
 written to by the agent.
 
+The standing pull request between the two says what that merge will ship.
+claudeflow keeps two blocks in its body: a **Landed** list, one line for each
+pull request merged into the integration branch and not yet in the base, and
+the `Fixes #N` lines that close their issues. The rest of the body is yours. To
+describe a pull request yourself, write a list item that starts with its number
+(`- #12 …`) anywhere else in the body, and it leaves the Landed list.
+
 The argument changes when every pull request has its own preview environment:
 then the pull request *is* somewhere the operator looks. That is what
 `merge: human` is for.

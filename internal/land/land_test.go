@@ -595,8 +595,33 @@ func TestReconcileStandingKeepsReferencesAddedByHand(t *testing.T) {
 	if err := (Lander{Cfg: cfg(), Client: f}).ReconcileStanding(t.Context()); err != nil {
 		t.Fatalf("ReconcileStanding: %v", err)
 	}
-	if f.Bodies[361] != body {
-		t.Errorf("standing body = %q, want it untouched", f.Bodies[361])
+	if got := forge.ClosingRefs(f.Bodies[361]); !slices.Equal(got, []int{344, 999}) {
+		t.Errorf("standing refs = %v, want [344 999]", got)
+	}
+}
+
+func TestReconcileStandingListsWhatLanded(t *testing.T) {
+	f := forge.NewFake()
+	f.Standing = []int{361}
+	// The browser saves a body with CRLF line endings.
+	f.Bodies[361] = "preview → main\r\n\r\n" + forge.ClosesMarker + "\r\nFixes #344\r\n\r\na note"
+	f.Commits[361] = []string{"c363", "c364"}
+	f.MergedPRs["preview"] = []forge.MergedPR{
+		{Number: 364, Title: "Tidy", MergeCommit: "c364"},
+		{Number: 363, Title: "Typed cells", Body: "Closes #344", MergeCommit: "c363"},
+		{Number: 300, Title: "Shipped", MergeCommit: "c300"},
+	}
+	want := "preview → main\n\n" + forge.LandedMarker + "\n## Landed\n\n- #363 Typed cells (#344)\n- #364 Tidy\n\n" +
+		forge.ClosesMarker + "\nFixes #344\n\na note"
+
+	// The second pass must find nothing to do.
+	for range 2 {
+		if err := (Lander{Cfg: cfg(), Client: f}).ReconcileStanding(t.Context()); err != nil {
+			t.Fatalf("ReconcileStanding: %v", err)
+		}
+		if f.Bodies[361] != want {
+			t.Errorf("standing body = %q, want %q", f.Bodies[361], want)
+		}
 	}
 }
 

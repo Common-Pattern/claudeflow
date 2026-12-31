@@ -482,12 +482,13 @@ func (g *GH) PRCommits(ctx context.Context, number int) ([]string, error) {
 // MergedInto implements Client.
 func (g *GH) MergedInto(ctx context.Context, base string, limit int) ([]MergedPR, error) {
 	raw, err := g.run(ctx, "pr", "list", "--repo", g.Repo, "--state", "merged",
-		"--base", base, "--limit", strconv.Itoa(limit), "--json", "number,body,mergeCommit")
+		"--base", base, "--limit", strconv.Itoa(limit), "--json", "number,title,body,mergeCommit")
 	if err != nil {
 		return nil, err
 	}
 	var prs []struct {
 		Number      int    `json:"number"`
+		Title       string `json:"title"`
 		Body        string `json:"body"`
 		MergeCommit *struct {
 			OID string `json:"oid"`
@@ -498,7 +499,7 @@ func (g *GH) MergedInto(ctx context.Context, base string, limit int) ([]MergedPR
 	}
 	out := make([]MergedPR, 0, len(prs))
 	for _, p := range prs {
-		m := MergedPR{Number: p.Number, Body: p.Body}
+		m := MergedPR{Number: p.Number, Title: p.Title, Body: p.Body}
 		if p.MergeCommit != nil {
 			m.MergeCommit = p.MergeCommit.OID
 		}

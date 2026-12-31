@@ -210,6 +210,7 @@ func WithClosingRefs(body string, refs []int) string {
 // MergedPR is a pull request that has been merged.
 type MergedPR struct {
 	Number int
+	Title  string
 	Body   string
 	// MergeCommit is the commit the merge put on the base branch.
 	MergeCommit string
